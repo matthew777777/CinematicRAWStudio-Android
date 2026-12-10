@@ -8,15 +8,19 @@ add_library(crs SHARED
     clip_jni.cpp
     craw_compact.cpp
     craw_compact_jni.cpp
+    ${CRAW}/encoder/src/Dense.cpp
     ${CRAW}/encoder/src/Encoder.cpp
     ${CRAW}/encoder/src/Writer.cpp
     ${CRAW}/decoder/src/Decoder.cpp
+    ${CRAW}/decoder/src/Dense.cpp
     ${CRAW}/decoder/src/Reader.cpp
     ${CRAW}/decoder/tools/common/Clip.cpp)
 target_include_directories(crs PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CRAW}/encoder/include ${CRAW}/decoder/include ${CRAW}/decoder/tools ${CRAW}/decoder/src )
 # arm64: armv8-a+crc for hardware CRC32C (frame CRCs are verified on every
 # decode). armeabi-v7a builds the portable code paths (as RawLens ships both).
 target_compile_options(crs PRIVATE -O3 -fno-finite-math-only)
+# Codec 5 weights must match the reference encoder bit for bit.
+set_source_files_properties(${CRAW}/encoder/src/Dense.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 if(ANDROID_ABI STREQUAL "arm64-v8a")
     target_compile_options(crs PRIVATE -march=armv8-a+crc)
 endif()

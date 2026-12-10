@@ -21,7 +21,7 @@ data class ClipInfo(
 ) {
     val durationSeconds: Double get() = if (fps > 0) frames / fps else 0.0
     val hasAudio: Boolean get() = audioRate > 0 && audioChannels > 0 && audioBits > 0
-    val codecName: String get() = when (codec) { 1 -> "Balanced"; 2 -> "Live v1 — Legacy"; 3 -> "Live"; 4 -> "Compact — Offline"; else -> "" }
+    val codecName: String get() = when (codec) { 1 -> "Balanced"; 2 -> "Live v1 — Legacy"; 3 -> "Live"; 4 -> "Compact — Offline"; 5 -> "Dense"; 6 -> "Live VL — Visually Lossless"; else -> "" }
 }
 
 /** Per-frame levels, white balance and lens shading (see nativeDecodeToBlob). */

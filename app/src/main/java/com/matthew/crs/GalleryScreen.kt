@@ -110,20 +110,30 @@ private fun writeDisk(context: Context, take: Take, card: TakeCard) {
     }
 }
 
-/** First frame, developed and scaled to a card thumbnail, plus metadata. */
+/** Preview stored in the take (THMB); no RAW decode. Null for takes recorded without one. */
+private fun embeddedThumb(context: Context, uri: Uri): Bitmap? = runCatching {
+    context.contentResolver.openInputStream(SourceAliases.resolve(context, uri))?.use { CrawPreview.read(it) }
+        ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+}.getOrNull()
+
+private fun renderThumb(clip: CrawClip): Bitmap? {
+    val full = clip.newPreviewBitmap()
+    try {
+        if (clip.info.frames <= 0 || !clip.render(0, full)) return null
+        val w = 480
+        return Bitmap.createScaledBitmap(full, w, (w.toLong() * full.height / full.width).toInt().coerceAtLeast(1), true)
+    } finally {
+        full.recycle()
+    }
+}
+
+/** Embedded preview or developed first frame, plus metadata. */
 private fun loadCard(context: Context, take: Take): TakeCard {
     val uri = take.uri
     Thumbs.cache.get(uri.toString())?.let { return it }
     readDisk(context, take)?.let { Thumbs.cache.put(uri.toString(), it); return it }
     val card = CrawClip.open(context, uri)?.use { clip ->
-        val full = clip.newPreviewBitmap()
-        val ok = clip.info.frames > 0 && clip.render(0, full)
-        val thumb = if (ok) {
-            val w = 480
-            Bitmap.createScaledBitmap(full, w, (w.toLong() * full.height / full.width).toInt().coerceAtLeast(1), true)
-        } else null
-        full.recycle()
-        TakeCard(thumb, clip.info)
+        TakeCard(embeddedThumb(context, uri) ?: renderThumb(clip), clip.info)
     } ?: TakeCard(null, null)
     Thumbs.cache.put(uri.toString(), card)
     writeDisk(context, take, card)
