@@ -1,5 +1,8 @@
 # OpenColorIO ACES 2.0
 
+This file records the provenance, license split and local adapters for the ACES 2.0 implementation used by the Android renderer. The upstream OpenColorIO source and the CRS adapter code have different licensing origins; keep the accompanying license files and notices with any redistribution.
+
+
 `Transform.cpp`, `Transform.h`, `Common.h`, `ColorLib.h`, `MatrixLib.h` are
 unchanged from OpenColorIO v2.5.0, `src/OpenColorIO/ops/fixedfunction/ACES2/`:
 https://github.com/AcademySoftwareFoundation/OpenColorIO/tree/v2.5.0/src/OpenColorIO/ops/fixedfunction/ACES2
