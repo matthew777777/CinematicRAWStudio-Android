@@ -1,5 +1,9 @@
 # RapidRAW 1.7 mobile migration and player UX
 
+> **Archived migration plan (November 2026).** This document records the plan and acceptance sequence used while bringing RapidRAW 1.7 to Android. It is not the current implementation guide. For the shipped integration, see [RapidRAW engine](rapidraw-engine.md); for completed work and remaining limits, use that guide rather than treating every planned item below as current.
+
+
+
 > Archived November 16 planning notes. For the shipped 0.2.0 implementation and current verification, see the [RapidRAW 1.7 engine guide](rapidraw-engine.md). Descriptions below refer to the planning checkpoint.
 
 ## Source and contract
