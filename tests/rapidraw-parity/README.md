@@ -1,5 +1,10 @@
 # RapidRAW exposure parity
 
+This directory contains a focused executable parity test for one RapidRAW shader function: linear exposure. It compares the pinned upstream WGSL function with a Vulkan execution of its translated GLSL form. It is a narrow mathematical equivalence test—not a complete grade-pipeline test, a colour-science validation or a production renderer.
+
+Run the reference integrity check before the parity harness. The JSON report records exact float32 comparisons and device/backend details so the result can be reproduced and reviewed.
+
+
 This is an isolated executable reference comparison, not a production grade.
 `run.py` extracts `apply_linear_exposure` unchanged from the hash-verified pinned
 WGSL, executes it, compiles `exposure.comp` to Vulkan 1.1 SPIR-V, and executes
