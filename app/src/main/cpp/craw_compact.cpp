@@ -68,9 +68,9 @@ class Verifier final:public Session {
     unsigned threads_;
     Report report_;
 public:
-    Verifier(int source,int target,unsigned threads):source_(source),target_(target),a_(source_.get(),"original CRAW"),b_(target_.get(),"compacted CRAW"),
+    Verifier(int source,int target,unsigned threads):source_(source),target_(target),a_(source_.get(),"original CRAW"),b_(target_.get(),"converted CRAW"),
         sourceStamp_(stamp(source_.get())),targetStamp_(stamp(target_.get())),threads_(std::max(1u,threads)) {
-        require(!sameFile(sourceStamp_,targetStamp_),"Original and Compact output must be different files");
+        require(!sameFile(sourceStamp_,targetStamp_),"Original and converted output must be different files");
         const auto aPrefix=checkHeader(source_.get(),a_),bPrefix=checkHeader(target_.get(),b_);
         require(aPrefix==bPrefix,"CRAW metadata length changed");equalBytes(source_.get(),target_.get(),0,0,aPrefix);
         require(a_.frameCount()==b_.frameCount(),"Frame count changed during conversion");
@@ -99,9 +99,11 @@ public:
             std::vector<uint16_t> raw,back;
             const auto ai=craw::decodeFrame(a.payload,a.payloadSize,raw,threads_);
             const auto bi=craw::decodeFrame(b.payload,b.payloadSize,back,threads_);
-            require(ai.width==bi.width&&ai.height==bi.height&&ai.cfa==bi.cfa&&ai.bitDepth==bi.bitDepth&&raw==back,"Compacted RAW samples do not match original");
-            if(bi.codec!=4)require(a.payloadSize==b.payloadSize&&std::memcmp(a.payload,b.payload,a.payloadSize)==0,"Unexpected non-Compact frame");
-            report_.compactFrames+=bi.codec==4;report_.retainedFrames+=a.payloadSize==b.payloadSize&&std::memcmp(a.payload,b.payload,a.payloadSize)==0;
+            require(ai.width==bi.width&&ai.height==bi.height&&ai.cfa==bi.cfa&&ai.bitDepth==bi.bitDepth&&raw==back,"Converted RAW samples do not match original");
+            // 5 is written now; 4 was written by 0.2.0 and earlier.
+            const bool converted=bi.codec==5||bi.codec==4;
+            if(!converted)require(a.payloadSize==b.payloadSize&&std::memcmp(a.payload,b.payload,a.payloadSize)==0,"Unexpected frame codec");
+            report_.compactFrames+=converted;report_.retainedFrames+=a.payloadSize==b.payloadSize&&std::memcmp(a.payload,b.payload,a.payloadSize)==0;
             ++frame_;report_.frames=frame_;
         }else{
             require(x.size==y.size,"Ancillary chunk size changed");equalBytes(source_.get(),target_.get(),x.offset+16,y.offset+16,x.size+4);
@@ -120,21 +122,21 @@ class Converter final:public Session {
     std::vector<uint8_t> index_,encoded_;
     std::vector<uint16_t> raw_,back_;
     std::unique_ptr<Verifier> verifier_;
-    void write(const void* p,size_t size){const auto* bytes=static_cast<const uint8_t*>(p);while(size){const auto n=pwrite(target_.get(),bytes,size,off_t(pos_));if(n<0&&errno==EINTR)continue;require(n>0,"Cannot write Compact output (check free space)");bytes+=n;size-=size_t(n);pos_+=uint64_t(n);}}
+    void write(const void* p,size_t size){const auto* bytes=static_cast<const uint8_t*>(p);while(size){const auto n=pwrite(target_.get(),bytes,size,off_t(pos_));if(n<0&&errno==EINTR)continue;require(n>0,"Cannot write the converted take (check free space)");bytes+=n;size-=size_t(n);pos_+=uint64_t(n);}}
     void copy(uint64_t offset,uint64_t bytes){std::array<uint8_t,65536> buffer{};while(bytes){const size_t n=size_t(std::min<uint64_t>(bytes,buffer.size()));readAt(source_.get(),offset,buffer.data(),n);write(buffer.data(),n);offset+=n;bytes-=n;}}
     void chunk(const char* name,uint32_t flags,const std::vector<uint8_t>& payload){std::vector<uint8_t> h(name,name+4);put(h,flags,4);put(h,payload.size(),8);write(h.data(),h.size());write(payload.data(),payload.size());std::vector<uint8_t> crc;put(crc,craw::detail::crc32c(payload.data(),payload.size()),4);write(crc.data(),crc.size());}
 public:
-    Converter(int source,int target,unsigned threads):source_(source),target_(target),reader_(source_.get(),"CRAW Compact source"),sourceStamp_(stamp(source_.get())),threads_(std::max(1u,threads)) {
-        const auto out=stamp(target_.get());require(!sameFile(sourceStamp_,out),"Cannot overwrite the original take");require(out.st_size==0,"Compact destination must be a new empty file");
+    Converter(int source,int target,unsigned threads):source_(source),target_(target),reader_(source_.get(),"CRAW source"),sourceStamp_(stamp(source_.get())),threads_(std::max(1u,threads)) {
+        const auto out=stamp(target_.get());require(!sameFile(sourceStamp_,out),"Cannot overwrite the original take");require(out.st_size==0,"Destination must be a new empty file");
         copy(0,checkHeader(source_.get(),reader_));
     }
     Progress step()override{
         if(verifier_){auto p=verifier_->step();p.fraction=.75+p.fraction*.25;return p;}
         if(cursor_==reader_.chunks().size()){
-            require(frame_==reader_.frameCount(),"Not all source frames were compacted");
+            require(frame_==reader_.frameCount(),"Not all source frames were converted");
             std::vector<uint8_t> payload;put(payload,count_,4);payload.insert(payload.end(),index_.begin(),index_.end());const auto offset=pos_;chunk("INDX",0,payload);
             std::vector<uint8_t> trailer;put(trailer,offset,8);const char magic[8]={'C','R','A','W','E','N','D',0};trailer.insert(trailer.end(),magic,magic+8);write(trailer.data(),trailer.size());
-            require(fsync(target_.get())==0,"Cannot flush the Compact output");require(sameStamp(sourceStamp_,stamp(source_.get())),"Original changed while compacting");
+            require(fsync(target_.get())==0,"Cannot flush the converted take");require(sameStamp(sourceStamp_,stamp(source_.get())),"Original changed during conversion");
             verifier_=std::make_unique<Verifier>(source_.get(),target_.get(),threads_);return {false,true,.75,{}};
         }
         const auto&c=reader_.chunks()[cursor_++];if(tag(c,"INDX"))return {false,false,.75*double(cursor_)/reader_.chunks().size(),{}};
@@ -144,8 +146,9 @@ public:
         if(!tag(c,"FRAM")){copy(c.offset,c.size+20);return {false,false,.75*double(cursor_)/reader_.chunks().size(),{}};}
         const auto record=reader_.frame(frame_++);const auto info=craw::decodeFrame(record.payload,record.payloadSize,raw_,threads_);
         bool smaller=false;
-        if(info.codec!=4){craw::FrameDesc d;d.width=info.width;d.height=info.height;d.bitDepth=info.bitDepth;d.cfa=info.cfa;d.tile=info.tile;d.riceInit=info.riceInit;d.codec=4;d.frameCrc=true;
-            craw::encodeFrame(raw_.data(),d.width,d,encoded_,threads_);craw::decodeFrame(encoded_.data(),encoded_.size(),back_,threads_);require(raw_==back_,"Compact round trip mismatch");smaller=encoded_.size()<record.payloadSize;}
+        // Dense cannot shrink itself, and lossless copies of lossy Live VL frames only grow.
+        if(info.codec!=5&&info.codec!=6){craw::FrameDesc d;d.width=info.width;d.height=info.height;d.bitDepth=info.bitDepth;d.cfa=info.cfa;d.tile=info.tile;d.riceInit=info.riceInit;d.codec=5;d.frameCrc=true;
+            craw::encodeFrame(raw_.data(),d.width,d,encoded_,threads_);craw::decodeFrame(encoded_.data(),encoded_.size(),back_,threads_);require(raw_==back_,"Dense round trip mismatch");smaller=encoded_.size()<record.payloadSize;}
         const auto original=reader_.payload(c);const auto prefix=size_t(reinterpret_cast<const char*>(record.payload)-original.data());std::vector<uint8_t> payload(original.begin(),original.begin()+prefix);
         if(smaller)payload.insert(payload.end(),encoded_.begin(),encoded_.end());else payload.insert(payload.end(),record.payload,record.payload+record.payloadSize);
         chunk("FRAM",uint32_t(le(header+4,4)),payload);

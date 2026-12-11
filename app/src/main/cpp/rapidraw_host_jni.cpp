@@ -55,11 +55,11 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeUploadCamera(JNIEnv* env
     auto* buffer=AHardwareBuffer_fromHardwareBuffer(env,hardware);
     AHardwareBuffer_Desc desc{};if(buffer)AHardwareBuffer_describe(buffer,&desc);
     if(!buffer||desc.format!=AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT){
-        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Expected MHC RGBA16F source");return nullptr;
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Expected RGBA16F source");return nullptr;
     }
     void* data=nullptr;
     if(AHardwareBuffer_lock(buffer,AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,-1,nullptr,&data)!=0){
-        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),"Cannot read MHC source");return nullptr;
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),"Cannot read source");return nullptr;
     }
     std::vector<uint16_t> words(size_t(desc.width)*desc.height*4);
     for(uint32_t y=0;y<desc.height;++y)std::memcpy(words.data()+size_t(y)*desc.width*4,
@@ -110,6 +110,16 @@ Java_com_matthew_crs_rapidraw_RapidHost_nativePrepare(JNIEnv* env, jclass, jbyte
     return bytes;
 }
 
+extern "C" int32_t crs_rapidraw_pick(const void*,uint32_t,uint32_t,float*);
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativePick(JNIEnv* env,jclass,jlong handle,jint x,jint y) {
+    float rgb[3];
+    if(x<0||y<0||crs_rapidraw_pick(reinterpret_cast<void*>(handle),uint32_t(x),uint32_t(y),rgb)!=0){renderError(env);return nullptr;}
+    auto result=env->NewFloatArray(3);
+    if(result)env->SetFloatArrayRegion(result,0,3,rgb);
+    return result;
+}
+
 // The graded RGB16F frame is fitted and converted to P010 entirely on Vulkan.
 extern "C" int32_t crs_rapidraw_render_p010(const void*,const uint8_t*,size_t,uint32_t,uint32_t,uint8_t*,size_t);
 extern "C" JNIEXPORT void JNICALL
@@ -133,12 +143,12 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeUploadBayer(JNIEnv* env,
     jint width,jint height,jintArray channelArray,jfloatArray levelArray,jfloat white,jfloatArray matrixA,jfloatArray matrixD65,jfloatArray cameraNeutral) {
     if(width<8||height<8||width%2||height%2||env->GetArrayLength(channelArray)!=4||env->GetArrayLength(levelArray)!=4||
         env->GetArrayLength(matrixA)!=9||env->GetArrayLength(matrixD65)!=9||env->GetArrayLength(cameraNeutral)!=3) {
-        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Invalid MHC frame layout/calibration");return nullptr;
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Invalid Bayer frame layout/calibration");return nullptr;
     }
     auto* buffer=AHardwareBuffer_fromHardwareBuffer(env,hardware);
     AHardwareBuffer_Desc desc{};if(buffer)AHardwareBuffer_describe(buffer,&desc);
     if(!buffer||desc.format!=AHARDWAREBUFFER_FORMAT_BLOB||uint64_t(desc.width)*desc.height<uint64_t(width)*height*2) {
-        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"MHC requires a packed Bayer blob");return nullptr;
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Demosaic requires a packed Bayer blob");return nullptr;
     }
     int32_t channels[4];float levels[4],a[9],d65[9],neutral[3];
     env->GetIntArrayRegion(channelArray,0,4,channels);env->GetFloatArrayRegion(levelArray,0,4,levels);

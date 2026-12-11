@@ -23,6 +23,29 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
     var busy by mutableStateOf(false); private set
     var asShotKelvin by mutableStateOf<Double?>(null); private set
 
+    private var view = ProjectFrameRenderer.View()
+    /** Mask tint and the before/after comparison; redraws only when something changed. */
+    fun show(next: ProjectFrameRenderer.View) {
+        if (next == view) return
+        view = next
+        val resume = playing
+        seek(index); if (resume) play()
+    }
+    /** Runs on the renderer's thread; null while playing, exporting or closed. */
+    private suspend fun <T> onRenderer(work: (ProjectFrameRenderer, SequenceProject, Long) -> T?): T? {
+        if (closed || playing || ExportQueue.running) return null
+        val project = current; val at = index
+        return kotlinx.coroutines.suspendCancellableCoroutine { next ->
+            executor.execute {
+                val result = if (next.isActive && !closed) runCatching { work(renderer, project, at) }
+                    .onFailure { android.util.Log.w("SequencePlayer", "Preview helper failed", it) }.getOrNull() else null
+                next.resumeWith(Result.success(result))
+            }
+        }
+    }
+    suspend fun preview(grade: com.matthew.crs.rapidraw.RapidRawGrade, size: Int): Bitmap? = onRenderer { r, p, i -> r.preview(p, i, grade, size) }
+    suspend fun pick(x: Float, y: Float): FloatArray? = onRenderer { r, p, i -> r.pick(p, i, x, y) }
+
     fun update(project: SequenceProject) {
         val resume = playing
         pause(); current = project; seek(index)
@@ -32,14 +55,14 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
         if (closed) return
         if (ExportQueue.running) { error = "Preview is paused while exporting"; return }
         pause()
-        val project = current
+        val project = current; val shown = view
         val target = requested.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
         index = target; busy = true; error = null
         val token = generation.incrementAndGet()
         executor.execute {
             if (generation.get() != token || closed) return@execute
             try {
-                val rendered = renderer.render(project, target)
+                val rendered = renderer.render(project, target, shown)
                 if (generation.get() == token) { frame = rendered; asShotKelvin = renderer.asShotKelvin }
             } catch (failure: Exception) { if (generation.get() == token) error = failure.message ?: "Preview failed" }
             finally { if (generation.get() == token) busy = false }
@@ -48,7 +71,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
     fun play() {
         if (ExportQueue.running) { error = "Playback is paused while an export uses the RAW pipeline"; return }
         if (closed || playing || current.frameCount == 0L) return
-        val project = current
+        val project = current; val shown = view
         val start = if (index >= project.frameCount - 1) 0L else index
         val token = generation.incrementAndGet()
         playing = true; error = null
@@ -64,7 +87,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                     if (time >= project.durationUs) break
                     val due = project.rate.frame(time).coerceAtMost(project.frameCount - 1)
                     if (due != last) {
-                        val rendered = renderer.render(project, due)
+                        val rendered = renderer.render(project, due, shown)
                         if (generation.get() != token) break
                         frame = rendered; index = due; last = due; busy = false
                         asShotKelvin = renderer.asShotKelvin

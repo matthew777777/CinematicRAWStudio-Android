@@ -21,7 +21,12 @@ data class ClipInfo(
 ) {
     val durationSeconds: Double get() = if (fps > 0) frames / fps else 0.0
     val hasAudio: Boolean get() = audioRate > 0 && audioChannels > 0 && audioBits > 0
-    val codecName: String get() = when (codec) { 1 -> "Balanced"; 2 -> "Live v1 — Legacy"; 3 -> "Live"; 4 -> "Compact — Offline"; 5 -> "Dense"; 6 -> "Live VL — Visually Lossless"; else -> "" }
+    val codecName: String get() = codecName(codec)
+}
+
+/** Short names of craw/CodecNames.h; 1, 2 and 4 are deprecated for new recordings. */
+fun codecName(codec: Int): String = when (codec) {
+    1 -> "Balanced (legacy)"; 2 -> "Live v1 (legacy)"; 3 -> "Live"; 4 -> "Compact (legacy)"; 5 -> "Dense"; 6 -> "Live VL"; else -> ""
 }
 
 /** Per-frame levels, white balance and lens shading (see nativeDecodeToBlob). */
@@ -48,6 +53,12 @@ class CrawClip private constructor(private var handle: Long, private val context
 
     val previewSize: Pair<Int, Int> = (info.width/4*2).coerceAtLeast(2) to (info.height/4*2).coerceAtLeast(2)
     fun newPreviewBitmap(): Bitmap = Bitmap.createBitmap(previewSize.first, previewSize.second, Bitmap.Config.ARGB_8888)
+
+    /** Preview stored as CRAW RGB (THMB without a JPEG), upright sRGB; null when the take has none. */
+    fun embeddedPreview(): Bitmap? {
+        val p = if (handle == 0L) null else nativePreview(handle)
+        return p?.let { Bitmap.createBitmap(it, 2, it[0], it[0], it[1], Bitmap.Config.ARGB_8888) }
+    }
 
     /** Thumbnails use the same new engine as playback and export. */
     fun render(index: Int, bitmap: Bitmap, exposureEv: Float = 0f): Boolean = runCatching {
@@ -131,6 +142,7 @@ class CrawClip private constructor(private var handle: Long, private val context
         @JvmStatic private external fun nativeOpenFd(fd: Int, name: String): Long
         @JvmStatic private external fun nativeClose(handle: Long)
         @JvmStatic private external fun nativeInfo(handle: Long): String?
+        @JvmStatic private external fun nativePreview(handle: Long): IntArray?
         @JvmStatic private external fun nativeDecodeToBlob(handle: Long, index: Int, blob: android.hardware.HardwareBuffer, half: Boolean, threads: Int): FloatArray?
         @JvmStatic private external fun nativeDecodeRgb(handle: Long, index: Int, camera: android.hardware.HardwareBuffer): FloatArray?
         @JvmStatic private external fun nativeCamMatrices(handle: Long): DoubleArray?

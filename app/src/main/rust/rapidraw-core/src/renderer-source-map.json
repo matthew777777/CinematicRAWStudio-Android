@@ -1,10 +1,12 @@
 {
-  "commit": "00379017cb14f3fc398e69fa14b33b60af07c588",
+  "commit": "b47d0f1746b083425a65eb2b234e0bdf65356bd5",
   "upstream": [
     "render/gpu/processor.rs",
     "render/gpu/pipelines.rs",
     "render/gpu/compute.rs",
     "effects/light.rs",
+    "effects/denoise.rs",
+    "effects/pixelate.rs",
     "shaders"
   ]
 }

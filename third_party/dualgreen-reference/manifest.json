@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/matthew777777/RawLens",
+  "commit": "4b275b122083b6746e84d9c241ca92d46048f6ab",
+  "path": "app/src/main/assets/shaders/vf",
+  "license": "GPL-3.0-or-later",
+  "files": {
+    "vf_dg_moire.comp": "4fbbe7fb191fb8a765fa5efb259fe915313d582ff661696839e4cce39f5a122a",
+    "vf_dualgreen.comp": "fda47f201acd46cdfc9fa401cd2dc9676263ef606a9e6e09588a7b15eaf9cf66",
+    "vf_mhcyuv.comp": "56b13d89cc0f29f749058b1e6a7d020461a63a1758ef33769e3b5700bc36c36b"
+  }
+}

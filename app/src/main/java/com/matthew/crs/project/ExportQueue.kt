@@ -166,7 +166,7 @@ class ExportService : Service() {
                 try { val compactResult = task.await()
                     if (job.settings.output == ExportOutput.MP4) ExportSpeed.record(this@ExportService, job.project, (android.os.SystemClock.elapsedRealtime() - started) / 1000.0)
                     ExportQueue.update(this@ExportService, job.id) { it.copy(status = "Completed", progress = 1f, compact = compactResult, partialUri = null,
-                        message = when(job.settings.output) {ExportOutput.ORIGINAL_CINEMA_DNG -> "Original CinemaDNG sequence saved"; ExportOutput.CRAW_COMPACT -> "Compact file verified; original kept"; else -> "Saved MP4"}) } }
+                        message = when(job.settings.output) {ExportOutput.ORIGINAL_CINEMA_DNG -> "Original CinemaDNG sequence saved"; ExportOutput.CRAW_COMPACT -> "Dense copy verified; original kept"; else -> "Saved MP4"}) } }
                 catch (cancelled: CancellationException) {
                     if (!scope.isActive) throw cancelled
                     ExportQueue.deletePartialOutput(this@ExportService, job)

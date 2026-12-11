@@ -10,7 +10,7 @@ else()
     message(FATAL_ERROR "RapidRAW Rust ABI not configured: ${ANDROID_ABI}")
 endif()
 set(RAPIDRAW_RUST_LIB ${CMAKE_CURRENT_BINARY_DIR}/rapidraw-rust/${RAPIDRAW_RUST_TARGET}/release/libcrs_rapidraw_core.a)
-file(GLOB_RECURSE RAPIDRAW_RUST_SOURCES CONFIGURE_DEPENDS ${RAPIDRAW_RUST}/src/*.rs ${RAPIDRAW_RUST}/src/*.wgsl ${CMAKE_CURRENT_SOURCE_DIR}/../assets/mhc/*.spv)
+file(GLOB_RECURSE RAPIDRAW_RUST_SOURCES CONFIGURE_DEPENDS ${RAPIDRAW_RUST}/src/*.rs ${RAPIDRAW_RUST}/src/*.wgsl ${CMAKE_CURRENT_SOURCE_DIR}/../assets/dualgreen/*.spv)
 add_custom_command(OUTPUT ${RAPIDRAW_RUST_LIB}
     COMMAND ${RAPIDRAW_CARGO} build --locked --release --features gpu --lib --target ${RAPIDRAW_RUST_TARGET}
         --manifest-path ${RAPIDRAW_RUST}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rapidraw-rust

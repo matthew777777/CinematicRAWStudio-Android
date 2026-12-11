@@ -16,7 +16,7 @@ Java_com_matthew_crs_project_CompactNative_nativeStart(JNIEnv* env,jclass,jint s
 }
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_matthew_crs_project_CompactNative_nativeStep(JNIEnv* env,jclass,jlong handle){
-    try{if(!handle)throw std::runtime_error("Compact session is closed");
+    try{if(!handle)throw std::runtime_error("Conversion session is closed");
         return env->NewStringUTF(crs::compact::json(reinterpret_cast<crs::compact::Session*>(handle)->step()).c_str());
     }catch(const std::exception&e){error(env,e);return nullptr;}
 }

@@ -34,12 +34,12 @@ import kotlinx.coroutines.*
         }
     }
     val folder=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {if(it!=null)enqueue(it)}
-    AlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("CRAW Compact")},text={
+    AlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("Convert to CRAW Dense")},text={
         Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
             Text("${uris.size} selected takes")
-            Text("Creates a lossless Compact copy in the same directory as each original. All frames, metadata, audio and motion data are preserved.",Modifier.padding(top=12.dp))
+            Text("Makes a smaller lossless copy next to each original. All frames, metadata, audio and motion data are kept.",Modifier.padding(top=12.dp))
             Text("Original files stay until the new files pass full verification. Then you can choose whether to remove the originals.",Modifier.padding(top=12.dp))
-            Text("Compact is an offline conversion and can take time. Frames that are already smaller keep their original lossless payload.",Modifier.padding(top=12.dp),style=MaterialTheme.typography.bodySmall)
+            Text("This can take a while. Frames that would not get smaller, including Live VL, are copied unchanged.",Modifier.padding(top=12.dp),style=MaterialTheme.typography.bodySmall)
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=12.dp))
             jobs.mapNotNull {id->ExportQueue.jobs.firstOrNull {it.id==id}}.forEach {job ->
                 Text("${job.project.name} · ${job.status}",Modifier.padding(top=12.dp))
@@ -54,7 +54,7 @@ import kotlinx.coroutines.*
         dismissButton={if(jobs.isEmpty())TextButton(enabled=!busy,onClick=onDismiss) {Text("Cancel")}})
 }
 
-/** Appears in the app only after a completed, fully verified Compact conversion. */
+/** Appears in the app only after a completed, fully verified conversion. */
 @Composable fun CompactOriginalRemovalPrompt() {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val pending=ExportQueue.jobs.firstOrNull(CompactRemovalPolicy::mayAsk)
@@ -63,7 +63,7 @@ import kotlinx.coroutines.*
         var busy by remember {mutableStateOf(false)};var committing by remember {mutableStateOf(false)}
         var error by remember {mutableStateOf<String?>(null)};var task by remember {mutableStateOf<Job?>(null)}
         val result=pending.compact!!;val source=pending.project.assets.single()
-        val codec=when(result.sourceCodec) {1->"Balanced";2->"Live v1 — Legacy";3->"Live";else->"Compact"}
+        val codec=com.matthew.crs.codecName(result.sourceCodec)
         fun keep() {task?.cancel();ExportQueue.update(context,pending.id) {it.copy(sourceDecision="Kept")}}
         LaunchedEffect(pending.id) {
             val exists=withContext(Dispatchers.IO) {runCatching {CrawSiblingFiles.find(context,Uri.parse(source.uri),Uri.parse(pending.destination)).contains(Uri.parse(source.uri))}.getOrDefault(true)}
@@ -73,7 +73,7 @@ import kotlinx.coroutines.*
             Column {
                 Text("${result.name} has passed every-frame RAW and container verification.")
                 Text("Original: ${source.name}\n${"%.1f".format(result.sourceBytes/1e6)} MB → ${"%.1f".format(result.outputBytes/1e6)} MB",Modifier.padding(top=12.dp))
-                Text("Keeping the original is optional. If you delete it, saved projects will continue using the verified Compact copy.",Modifier.padding(top=12.dp))
+                Text("Keeping the original is optional. If you delete it, saved projects will continue using the verified copy.",Modifier.padding(top=12.dp))
                 if(result.outputBytes>=result.sourceBytes)Text("This conversion did not reduce the file size.",Modifier.padding(top=8.dp))
                 if(busy) {LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=12.dp));Text(if(committing) "Removing original…" else "Rechecking both files before removal…")}
                 error?.let {Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(top=12.dp))}
@@ -83,7 +83,7 @@ import kotlinx.coroutines.*
             task=scope.launch {
                 try {
                     withContext(Dispatchers.IO) {CompactConverter.removeOriginal(context,pending) {withContext(Dispatchers.Main) {committing=true}}}
-                    ExportQueue.update(context,pending.id) {it.copy(sourceDecision="Removed",message="Compact verified; original removed")}
+                    ExportQueue.update(context,pending.id) {it.copy(sourceDecision="Removed",message="Copy verified; original removed")}
                 } catch(cancelled: CancellationException) {throw cancelled}
                 catch(failure: Exception) {error=failure.message ?: "Could not remove original"}
                 finally {busy=false;committing=false}

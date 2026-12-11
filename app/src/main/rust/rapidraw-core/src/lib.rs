@@ -3,7 +3,14 @@
 #[path = "generated/image_processing.rs"]
 pub mod image_processing;
 #[path = "generated/color_space.rs"]
+#[allow(dead_code)] // Complete upstream module.
 mod color_space;
+#[path = "generated/hdr.rs"]
+#[allow(dead_code)] // Complete upstream module.
+pub mod hdr;
+#[path = "generated/agx.rs"]
+#[allow(dead_code)] // Complete upstream module.
+mod agx;
 #[path = "generated/white_balance.rs"]
 pub mod white_balance;
 #[path = "generated/baseline_exposure.rs"]
@@ -19,14 +26,26 @@ pub mod mask_generation;
 pub mod renderer;
 #[cfg(feature = "gpu")]
 #[path = "generated/rapid_compute.rs"]
+#[allow(dead_code)] // Complete upstream module.
 mod rapid_compute;
 #[cfg(feature = "gpu")]
 #[path = "generated/rapid_light.rs"]
 mod rapid_light;
 #[cfg(feature = "gpu")]
+#[path = "generated/rapid_denoise.rs"]
+#[allow(dead_code)] // Complete upstream module.
+mod rapid_denoise;
+#[cfg(feature = "gpu")]
+#[path = "generated/rapid_pixelate.rs"]
+mod rapid_pixelate;
+#[cfg(feature = "gpu")]
+#[path = "generated/range_masks.rs"]
+#[allow(dead_code)] // Complete upstream module.
+mod range_masks;
+#[cfg(feature = "gpu")]
 pub mod render;
 #[cfg(feature = "gpu")]
-pub mod mhc;
+pub mod dualgreen;
 #[cfg(feature = "gpu")]
 #[path = "generated/mask_raster.rs"]
 pub mod mask_raster;
@@ -45,13 +64,13 @@ pub fn prepare(parameters: &str, is_raw: bool, temperature: f64, tint: f64,
         return Err("Invalid parameters or as-shot white balance".into());
     }
     Ok(get_all_adjustments_from_json(&value, is_raw,
-        AsShot { white_balance: WhiteBalance { temperature, tint }, exposure },
-        RenderOptions { baseline, tonemapper_override: tonemapper, non_raw_tonemapper_override: None }))
+        AsShot { white_balance: WhiteBalance { temperature, tint }, exposure, ..AsShot::reference() },
+        RenderOptions { baseline, tonemapper_override: tonemapper, ..RenderOptions::default() }))
 }
 
 /// C ABI: write one packed AllAdjustments block; return negative error or byte length.
 /// Parameter JSON must already pass the versioned schema gate. Camera metadata
-/// is supplied explicitly so the CRAW/MHC adapter cannot silently use a guessed IDT.
+/// is supplied explicitly so the CRAW adapter cannot silently use a guessed IDT.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_prepare(
     json: *const u8, length: usize, temperature: f64, tint: f64,
@@ -76,12 +95,16 @@ pub unsafe extern "C" fn crs_rapidraw_prepare(
 #[unsafe(no_mangle)]
 pub extern "C" fn crs_rapidraw_parameter_size() -> usize { std::mem::size_of::<AllAdjustments>() }
 
+/// `mode` packs the CRS selectors: bits 0-7 output transform, 8-15 LUT input
+/// encoding, 16-23 previewed mask layer + 1 (0 = no overlay).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_set_output(output: *mut u8, length: usize, mode: u32) -> i32 {
     if output.is_null() || length != std::mem::size_of::<AllAdjustments>() { return -1; }
     let bytes=unsafe { std::slice::from_raw_parts_mut(output,length) };
     let mut block=bytemuck::pod_read_unaligned::<AllAdjustments>(bytes);
-    if block.set_crs_output(mode).is_err() {return -2;}
+    if block.set_crs_output(mode & 0xff).is_err()
+        || block.set_crs_lut_input((mode >> 8) & 0xff).is_err()
+        || block.set_crs_overlay(((mode >> 16) & 0xff).checked_sub(1)).is_err() {return -2;}
     bytes.copy_from_slice(bytemuck::bytes_of(&block));
     0
 }

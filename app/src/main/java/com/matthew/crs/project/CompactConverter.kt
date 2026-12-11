@@ -9,11 +9,11 @@ import kotlinx.coroutines.*
 
 object CompactConverter {
     fun prepare(context: Context,uri: Uri,grant: Uri?=null): Pair<SequenceProject,Uri> {
-        check(SourceAliases.resolve(context,uri)==uri) {"This original has already been replaced; select the Compact take in Library"}
+        check(SourceAliases.resolve(context,uri)==uri) {"This original has already been replaced; select the converted take in Library"}
         val parent=CrawSiblingFiles.find(context,uri,grant)
         val name=ProjectMedia.name(context,uri)
         val source=CrawClip.open(context,uri)?.use {c ->val i=c.info
-            require(!i.recovered && i.frames>0 && i.fps>0) {"Repair incomplete/recovered takes before compacting"}
+            require(!i.recovered && i.frames>0 && i.fps>0) {"Repair incomplete/recovered takes before converting"}
             SourceAsset(uri=uri.toString(),name=name,kind=AssetKind.CRAW,durationUs=(i.frames*1_000_000.0/i.fps).toLong(),
                 width=i.width,height=i.height,frames=i.frames,fps=i.fps,hasAudio=i.hasAudio,rgb=i.rgb)
         } ?: error("Cannot open the original take")
@@ -32,7 +32,7 @@ object CompactConverter {
             context.contentResolver.openFileDescriptor(directory.readableUri(original),"r")?.use {input ->
                 context.contentResolver.openFileDescriptor(partial,"rw")?.use {output ->
                     CompactNative.run(input.fd,output.fd,false) {f,p ->progress(f*.85f,p)}
-                } ?: error("Cannot write Compact output")
+                } ?: error("Cannot write the converted take")
             } ?: error("Cannot read original take")
             currentCoroutineContext().ensureActive()
             val (published,name)=directory.publish(partial,original,source.name);owned=published
@@ -41,7 +41,7 @@ object CompactConverter {
             RapidGradeStore.copy(context,source.uri,published.toString())
             currentCoroutineContext().ensureActive()
             withContext(Dispatchers.Main) {SourceAliases.refreshLibrary()}
-            progress(1f,"Compact file verified; original kept")
+            progress(1f,"Dense copy verified; original kept")
             return result
         } catch(failure: Throwable) {
             owned?.let {runCatching {CrawSiblingFiles.delete(context,it)}}
@@ -53,7 +53,7 @@ object CompactConverter {
         val readable=CrawSiblingFiles.find(context,original,grant).readableUri(original)
         val report=context.contentResolver.openFileDescriptor(readable,"r")?.use {source ->
             context.contentResolver.openFileDescriptor(output,"r")?.use {target ->CompactNative.run(source.fd,target.fd,true,progress)}
-                ?: error("Verified Compact file is no longer readable")
+                ?: error("Verified copy is no longer readable")
         } ?: error("Original take is no longer readable")
         return CompactResult.verified(report,output.toString(),name)
     }

@@ -80,8 +80,8 @@ internal fun listTakes(context: Context, tree: Uri): List<Take> {
 }
 
 /** Disk cache of 480 px thumbnails + metadata, keyed by Uri, size and mtime. */
-// v2: codec, bit depth, make/model and AsShotNeutral in the metadata.
-private fun diskKey(take: Take) = Integer.toHexString("v2|${take.uri}|${take.bytes}|${take.modified}".hashCode())
+// v3: DualGreen / RapidRAW 1.7.3 development and CRAW RGB previews.
+private fun diskKey(take: Take) = Integer.toHexString("v3|${take.uri}|${take.bytes}|${take.modified}".hashCode())
 
 private fun readDisk(context: Context, take: Take): TakeCard? = runCatching {
     val dir = java.io.File(context.cacheDir, "thumbs")
@@ -110,10 +110,11 @@ private fun writeDisk(context: Context, take: Take, card: TakeCard) {
     }
 }
 
-/** Preview stored in the take (THMB); no RAW decode. Null for takes recorded without one. */
-private fun embeddedThumb(context: Context, uri: Uri): Bitmap? = runCatching {
+/** Preview stored in the take (THMB), as JPEG or CRAW RGB; no RAW decode. Null for takes recorded without one. */
+private fun embeddedThumb(context: Context, uri: Uri, clip: CrawClip): Bitmap? = runCatching {
     context.contentResolver.openInputStream(SourceAliases.resolve(context, uri))?.use { CrawPreview.read(it) }
         ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+        ?: clip.embeddedPreview()
 }.getOrNull()
 
 private fun renderThumb(clip: CrawClip): Bitmap? {
@@ -133,7 +134,7 @@ private fun loadCard(context: Context, take: Take): TakeCard {
     Thumbs.cache.get(uri.toString())?.let { return it }
     readDisk(context, take)?.let { Thumbs.cache.put(uri.toString(), it); return it }
     val card = CrawClip.open(context, uri)?.use { clip ->
-        TakeCard(embeddedThumb(context, uri) ?: renderThumb(clip), clip.info)
+        TakeCard(embeddedThumb(context, uri, clip) ?: renderThumb(clip), clip.info)
     } ?: TakeCard(null, null)
     Thumbs.cache.put(uri.toString(), card)
     writeDisk(context, take, card)
@@ -286,7 +287,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                     DropdownMenu(libraryMenu, { libraryMenu = false }) {
                         DropdownMenuItem(text = { Text("Choose takes folder") }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
                             onClick = { libraryMenu = false; pickFolder.launch(null) })
-                        DropdownMenuItem(text = { Text("Convert takes to CRAW Compact") }, leadingIcon = { Icon(Icons.Default.Archive, null) },
+                        DropdownMenuItem(text = { Text("Convert takes to CRAW Dense") }, leadingIcon = { Icon(Icons.Default.Archive, null) },
                             onClick = { libraryMenu = false; compactPicker = true })
                         DropdownMenuItem(text = { Text("New editor preview") }, onClick = { libraryMenu = false; onNewEditor() })
                         DropdownMenuItem(text = { Text("About & licences") }, leadingIcon = { Icon(Icons.Default.Info, null) },
@@ -328,13 +329,11 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                             Icon(Icons.Default.Movie, null, Modifier.padding(24.dp).size(48.dp), tint = MaterialTheme.colorScheme.primary)
                         }
                         Text("Start with a take", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp))
-                        Text("Open a .craw file or connect your RawLens folder.", fontSize = 13.sp,
+                        Text("Open a .craw file or choose the folder with your takes.", fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                         Button(onClick = { pickFolder.launch(null) }, modifier = Modifier.padding(top = 20.dp)) {
                             Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Choose takes folder")
                         }
-                        Text("RawLens saves takes in DCIM/RawLens", fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
                     }
                     takes == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                     filtered.isEmpty() -> Text(if (query.isBlank()) "No .craw takes in this folder" else "No takes match “$query”",
@@ -405,7 +404,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     }
     if (dngPicker) com.matthew.crs.project.LibraryTakesDialog(onDismiss = { dngPicker = false },
         onPick = { dngPicker = false; dngUris = it }, onBrowse = { dngPicker = false; browseDng.launch(arrayOf("*/*")) }, title = "Select takes for CinemaDNG", action = "Select")
-    if(compactPicker) com.matthew.crs.project.LibraryTakesDialog(onDismiss={compactPicker=false},onPick={compactPicker=false;compactUris=it},onBrowse={compactPicker=false;browseCompact.launch(arrayOf("*/*"))},title="Select takes for Compact",action="Select")
+    if(compactPicker) com.matthew.crs.project.LibraryTakesDialog(onDismiss={compactPicker=false},onPick={compactPicker=false;compactUris=it},onBrowse={compactPicker=false;browseCompact.launch(arrayOf("*/*"))},title="Select takes to convert",action="Select")
     compactUris?.let {com.matthew.crs.project.CompactPanel(it,onDismiss={compactUris=null;refresh++})}
     dngUris?.let { com.matthew.crs.project.CinemaDngPanel(it, onDismiss = { dngUris = null }) }
 

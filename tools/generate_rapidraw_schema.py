@@ -33,7 +33,7 @@ def main():
             continue
         if isinstance(defaults[key], (int, float)) and low <= defaults[key] <= high:
             ranges[key] = dict(min=low, max=high, step=step, source=control["source"])
-    schema = dict(engine="rapidraw", version=2, sourceCommit=catalog["commit"], sections=catalog["sections"], ranges=ranges)
+    schema = dict(engine="rapidraw", version=3, sourceCommit=catalog["commit"], sections=catalog["sections"], ranges=ranges)
     files = {
         ROOT / "app/src/main/assets/rapidraw/defaults.json": default_bytes,
         ROOT / "app/src/main/assets/rapidraw/schema.json": (json.dumps(schema, ensure_ascii=False, indent=2) + "\n").encode(),

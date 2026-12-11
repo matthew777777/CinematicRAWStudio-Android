@@ -43,7 +43,7 @@ def main():
     points=json.loads(buffer.value)
     js.JSStringRelease(string);js.JSStringRelease(script);js.JSGlobalContextRelease(context)
     def bits(value): return struct.unpack('<I',struct.pack('<f',value))[0]
-    data=dict(commit="00379017cb14f3fc398e69fa14b33b60af07c588",symbol="buildParametricPoints",
+    data=dict(commit="b47d0f1746b083425a65eb2b234e0bdf65356bd5",symbol="buildParametricPoints",
         source_sha256=hashlib.sha256(function.encode()).hexdigest(),cases=[dict(settings=settings,
             points=output,float32_bits=[[bits(p['x']),bits(p['y'])] for p in output]) for settings,output in zip(cases,points)])
     for target in [ROOT/'app/src/test/resources/rapidraw-parametric-curves.json',ROOT/'app/src/androidTest/assets/rapidraw-parametric-curves.json']:

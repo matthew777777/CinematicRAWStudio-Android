@@ -1,52 +1,16 @@
 {
-  "commit": "00379017cb14f3fc398e69fa14b33b60af07c588",
-  "ranges": [
-    {
-      "upstream": "render/uniforms.rs",
-      "first_line": 1,
-      "last_line": 1081
-    },
-    {
-      "upstream": "render/options.rs",
-      "first_line": 19,
-      "last_line": 25
-    },
-    {
-      "upstream": "render/adjustment_utils.rs",
-      "first_line": 273,
-      "last_line": 370
-    },
-    {
-      "upstream": "render/color_space.rs",
-      "first_line": 1,
-      "last_line": 84
-    },
-    {
-      "upstream": "decode/white_balance.rs",
-      "first_line": 1,
-      "last_line": 289
-    },
-    {
-      "upstream": "decode/baseline_exposure.rs",
-      "first_line": 28,
-      "last_line": 58
-    },
-    {
-      "upstream": "decode/as_shot.rs",
-      "first_line": 11,
-      "last_line": 25
-    },
-    {
-      "upstream": "adjustments/negative_conversion.rs",
-      "first_line": 44,
-      "last_line": 51
-    },
-    {
-      "upstream": "masks/generation.rs",
-      "first_line": 26,
-      "last_line": 76,
-      "output": "mask_generation.rs"
-    }
+  "commit": "b47d0f1746b083425a65eb2b234e0bdf65356bd5",
+  "upstream": [
+    "render/uniforms.rs",
+    "render/options.rs",
+    "render/adjustment_utils.rs",
+    "render/color_space.rs",
+    "render/hdr.rs",
+    "render/agx.rs",
+    "decode/white_balance.rs",
+    "decode/baseline_exposure.rs",
+    "decode/as_shot.rs",
+    "adjustments/negative_conversion.rs"
   ],
-  "adapters": "Metadata is supplied by the caller. No decoder, file-service or UI code in core."
+  "adapters": "Metadata is supplied by the caller; ICC profile encoding removed; CRS selectors use padding words."
 }

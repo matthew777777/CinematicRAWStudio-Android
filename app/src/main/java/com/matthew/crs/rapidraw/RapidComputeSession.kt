@@ -29,18 +29,20 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         val wb=nativeUploadBayer(handle,frame,width,height,channels,levels,white,a,d65,neutral)
         sourceRaw=true; return RapidSourceMetadata(true,wb[0],wb[1])
     }
-    private fun parameters(grade: RapidRawGrade,metadata: RapidSourceMetadata): ByteBuffer {
+    private fun parameters(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): ByteBuffer {
         check(handle!=0L && sourceRaw==metadata.isRaw)
         val values=JSONObject(grade.encode()).getJSONObject("parameters").toString().toByteArray(Charsets.UTF_8)
         val dims=nativeConfigure(handle,values,metadata.coordinateScale,metadata.isRaw)
         outputWidth=dims[0]; outputHeight=dims[1]
-        return RapidHost.prepare(grade,metadata)
+        return RapidHost.prepare(grade,metadata,overlay)
     }
-    @Synchronized fun render(grade: RapidRawGrade,metadata: RapidSourceMetadata): Bitmap {
-        val packed=parameters(grade,metadata)
+    @Synchronized fun render(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): Bitmap {
+        val packed=parameters(grade,metadata,overlay)
         val bitmap=Bitmap.createBitmap(outputWidth,outputHeight,Bitmap.Config.ARGB_8888)
         try { nativeRender(handle,packed,bitmap) } catch(failure: Throwable) { bitmap.recycle(); throw failure }; return bitmap
     }
+    /** Reference colour for a colour or luminance mask at a pixel of the uploaded frame. */
+    @Synchronized fun pick(x: Int,y: Int): FloatArray { check(handle!=0L); return nativePick(handle,x,y) }
     @Synchronized fun writeP010(grade: RapidRawGrade,metadata: RapidSourceMetadata,image: android.media.Image,outputWidth: Int,outputHeight: Int) {
         val packed=parameters(grade,metadata)
         require(outputWidth%2==0 && outputHeight%2==0 && image.width>=outputWidth && image.height>=outputHeight)
@@ -59,6 +61,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
             }; flip()
         }
         @JvmStatic private external fun nativeUploadBayer(handle: Long,source: HardwareBuffer,width: Int,height: Int,channels: IntArray,levels: FloatArray,white: Float,a: FloatArray,d65: FloatArray,neutral: FloatArray): DoubleArray
+        @JvmStatic private external fun nativePick(handle: Long,x: Int,y: Int): FloatArray
         @JvmStatic private external fun nativeConfigure(handle: Long,json: ByteArray,coordinateScale: Float,raw: Boolean): IntArray
         @JvmStatic private external fun nativeCreate(width: Int,height: Int): Long
         @JvmStatic private external fun nativeClose(handle: Long)

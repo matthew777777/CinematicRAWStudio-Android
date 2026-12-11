@@ -1,7 +1,7 @@
 {
   "engine": "rapidraw",
-  "version": 2,
-  "sourceCommit": "00379017cb14f3fc398e69fa14b33b60af07c588",
+  "version": 3,
+  "sourceCommit": "b47d0f1746b083425a65eb2b234e0bdf65356bd5",
   "sections": {
     "basic": [
       "brightness",
@@ -53,6 +53,7 @@
       "aiDenoiseDetail",
       "aiUpscaleEnabled",
       "aiUpscaleDetail",
+      "shakeReductionEnabled",
       "chromaticAberrationRedCyan",
       "chromaticAberrationBlueYellow",
       "negativeConversionEnabled",
@@ -111,9 +112,12 @@
       "motionBlurAngle",
       "motionBlurDepth",
       "motionBlurDepthEnabled",
+      "motionBlurFootage",
       "motionBlurHighlights",
       "motionBlurLayer",
-      "motionBlurType"
+      "motionBlurShutter",
+      "motionBlurType",
+      "pixelateAmount"
     ]
   },
   "ranges": {
@@ -123,7 +127,7 @@
       "step": 0.01,
       "source": {
         "path": "src/components/adjustments/Basic.tsx",
-        "line": 186
+        "line": 135
       }
     },
     "contrast": {
@@ -132,7 +136,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Basic.tsx",
-        "line": 206
+        "line": 155
       }
     },
     "highlights": {
@@ -141,7 +145,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Basic.tsx",
-        "line": 217
+        "line": 166
       }
     },
     "shadows": {
@@ -150,7 +154,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Basic.tsx",
-        "line": 228
+        "line": 177
       }
     },
     "whites": {
@@ -159,7 +163,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Basic.tsx",
-        "line": 239
+        "line": 188
       }
     },
     "blacks": {
@@ -168,7 +172,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Basic.tsx",
-        "line": 250
+        "line": 199
       }
     },
     "brightness": {
@@ -177,7 +181,7 @@
       "step": 0.01,
       "source": {
         "path": "src/components/adjustments/Basic.tsx",
-        "line": 261
+        "line": 210
       }
     },
     "sharpness": {
@@ -186,7 +190,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 73
+        "line": 78
       }
     },
     "sharpnessThreshold": {
@@ -195,7 +199,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 84
+        "line": 89
       }
     },
     "clarity": {
@@ -204,7 +208,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 106
+        "line": 111
       }
     },
     "dehaze": {
@@ -213,7 +217,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 117
+        "line": 122
       }
     },
     "structure": {
@@ -222,7 +226,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 128
+        "line": 133
       }
     },
     "centré": {
@@ -231,7 +235,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 144
+        "line": 149
       }
     },
     "aiDenoiseAmount": {
@@ -240,7 +244,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 217
+        "line": 222
       }
     },
     "aiDenoiseDetail": {
@@ -249,7 +253,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 231
+        "line": 236
       }
     },
     "aiUpscaleDetail": {
@@ -258,7 +262,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 277
+        "line": 312
       }
     },
     "chromaticAberrationRedCyan": {
@@ -267,7 +271,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 302
+        "line": 338
       }
     },
     "chromaticAberrationBlueYellow": {
@@ -276,7 +280,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 312
+        "line": 348
       }
     },
     "negativeRedWeight": {
@@ -285,7 +289,7 @@
       "step": 0.01,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 340
+        "line": 376
       }
     },
     "negativeGreenWeight": {
@@ -294,7 +298,7 @@
       "step": 0.01,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 354
+        "line": 390
       }
     },
     "negativeBlueWeight": {
@@ -303,7 +307,7 @@
       "step": 0.01,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 368
+        "line": 404
       }
     },
     "negativeExposure": {
@@ -312,7 +316,7 @@
       "step": 0.05,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 382
+        "line": 418
       }
     },
     "negativeContrast": {
@@ -321,7 +325,7 @@
       "step": 0.05,
       "source": {
         "path": "src/components/adjustments/Details.tsx",
-        "line": 394
+        "line": 430
       }
     },
     "glowAmount": {
@@ -330,7 +334,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 471
+        "line": 519
       }
     },
     "halationAmount": {
@@ -339,7 +343,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 482
+        "line": 530
       }
     },
     "flareAmount": {
@@ -348,7 +352,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 496
+        "line": 544
       }
     },
     "motionBlurAmount": {
@@ -357,7 +361,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 519
+        "line": 585
       }
     },
     "motionBlurAngle": {
@@ -366,7 +370,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 531
+        "line": 598
       }
     },
     "motionBlurHighlights": {
@@ -375,7 +379,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 544
+        "line": 623
       }
     },
     "motionBlurDepth": {
@@ -384,7 +388,16 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 619
+        "line": 707
+      }
+    },
+    "pixelateAmount": {
+      "min": 0.0,
+      "max": 100.0,
+      "step": 1.0,
+      "source": {
+        "path": "src/components/adjustments/Effects.tsx",
+        "line": 735
       }
     },
     "lensBlurAmount": {
@@ -393,7 +406,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 659
+        "line": 766
       }
     },
     "lensBlurDiffusion": {
@@ -402,7 +415,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 674
+        "line": 781
       }
     },
     "relightSoftness": {
@@ -411,7 +424,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 766
+        "line": 872
       }
     },
     "relightShine": {
@@ -420,7 +433,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 781
+        "line": 887
       }
     },
     "relightShadowSoftness": {
@@ -429,7 +442,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 801
+        "line": 907
       }
     },
     "fogAmount": {
@@ -438,7 +451,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1037
+        "line": 1143
       }
     },
     "fogStart": {
@@ -447,7 +460,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1067
+        "line": 1173
       }
     },
     "fogDensity": {
@@ -456,7 +469,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1080
+        "line": 1186
       }
     },
     "fogHeight": {
@@ -465,7 +478,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1093
+        "line": 1199
       }
     },
     "fogVariation": {
@@ -474,7 +487,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1106
+        "line": 1212
       }
     },
     "fogGlow": {
@@ -483,7 +496,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1119
+        "line": 1225
       }
     },
     "fogTemperature": {
@@ -492,7 +505,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1132
+        "line": 1238
       }
     },
     "fogTint": {
@@ -501,7 +514,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1146
+        "line": 1252
       }
     },
     "vignetteAmount": {
@@ -510,7 +523,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1189
+        "line": 1294
       }
     },
     "vignetteMidpoint": {
@@ -519,7 +532,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1200
+        "line": 1305
       }
     },
     "vignetteRoundness": {
@@ -528,7 +541,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1212
+        "line": 1317
       }
     },
     "vignetteFeather": {
@@ -537,7 +550,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1222
+        "line": 1327
       }
     },
     "grainAmount": {
@@ -546,7 +559,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1240
+        "line": 1345
       }
     },
     "grainSize": {
@@ -555,7 +568,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1250
+        "line": 1355
       }
     },
     "grainRoughness": {
@@ -564,7 +577,7 @@
       "step": 1.0,
       "source": {
         "path": "src/components/adjustments/Effects.tsx",
-        "line": 1262
+        "line": 1367
       }
     }
   }

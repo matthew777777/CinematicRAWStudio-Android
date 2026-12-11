@@ -1,4 +1,6 @@
-#[derive(Clone, Copy, Debug, Default)]
+// Generated from RapidRAW 1.7.3 decode/baseline_exposure.rs, AGPL-3.0-or-later. Do not edit.
+use serde::{Deserialize, Serialize};
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct RawExposure {
     pub scene_referred: bool,
     pub dng_baseline: Option<f32>,
