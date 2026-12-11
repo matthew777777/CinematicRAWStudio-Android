@@ -1,5 +1,8 @@
 # Exposure translation map
 
+This document specifies the small translation boundary used by the exposure parity harness. It is intentionally narrower than a renderer specification: it maps one pinned upstream function into GLSL and records which operations must remain unchanged for the exact-bit test.
+
+
 Pinned upstream commit `00379017cb14f3fc398e69fa14b33b60af07c588`, `src-tauri/src/shaders/shader.wgsl`, lines 801–806, symbol `apply_linear_exposure`.
 
 | Upstream operation | GLSL translation |
