@@ -1,5 +1,10 @@
 # RapidRAW mobile Vulkan grading
 
+> **Historical benchmark checkpoint.** This report measures a predecessor RapidRAW mobile pin and a particular shader/dispatch optimization. It is not a substitute for the current renderer validation. See the [current engine guide](../../rapidraw-engine.md) for the shipping integration and its limits.
+
+Use the figures below only with the device, shader revision, compiler versions and measurement boundaries stated in this report. Logical texture allocation is not the same as physical resident GPU memory, and offline shader compiler output is not an end-to-end playback benchmark.
+
+
 > This report benchmarks the predecessor pin. For the shipping 1.7 renderer and its parity checks, see the [engine guide](../../rapidraw-engine.md).
 
 The Android renderer now builds and caches guided textures on the first render that uses them. It checks the packed global and mask adjustments for clarity, structure, Centré, dehaze, shadows, blacks, highlights and whites. A fresh source frame has an empty cache. The generic shader checks the per-pixel adjustments, including when the specialized pipeline is still compiling.
