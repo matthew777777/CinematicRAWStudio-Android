@@ -80,7 +80,7 @@ object ProjectMedia {
 /** One RapidRAW Vulkan engine for scheduled playback and full-resolution exports. */
 class ProjectFrameRenderer(private val context: Context, private val proxy: Boolean = false) : AutoCloseable {
     private var assetId: String? = null
-    private var source: com.matthew.crs.rapidraw.RapidMhcSource? = null
+    private var source: com.matthew.crs.rapidraw.RapidFrameSource? = null
     private var compute: com.matthew.crs.rapidraw.RapidComputeSession? = null
     private var metadata: com.matthew.crs.rapidraw.RapidSourceMetadata? = null
     private var outputs = emptyArray<Bitmap>()
@@ -112,7 +112,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         check(sample.clip.legacyGrade == null) { "${sample.asset.name} has a legacy grade. Reset its grade to render with RapidRAW." }
         if (assetId != sample.asset.id) {
             closeSource()
-            val opened = com.matthew.crs.rapidraw.RapidMhcSource.open(context, Uri.parse(sample.asset.uri), proxy)
+            val opened = com.matthew.crs.rapidraw.RapidFrameSource.open(context, Uri.parse(sample.asset.uri), proxy)
             source = opened
             compute = com.matthew.crs.rapidraw.RapidComputeSession(opened.width, opened.height)
             assetId = sample.asset.id

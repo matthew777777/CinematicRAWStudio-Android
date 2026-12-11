@@ -26,7 +26,7 @@ missing source while keeping the clip's edit decisions, provided its range fits.
 ## Preview and video export
 
 `SequenceSchedule` resolves source frames and active audio spans. The monitor
-and exporter both use `ProjectFrameRenderer`; it runs coherent MHC demosaic
+and exporter both use `ProjectFrameRenderer`; it runs DualGreen demosaic
 and RapidRAW grading, then fits the processed frame to the project/output canvas.
 The current single-take receipt is wrapped in this same model for video export.
 No grade is silently discarded when GPU processing is unavailable.
