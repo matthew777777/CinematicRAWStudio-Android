@@ -1,5 +1,10 @@
 # RapidRAW 1.7 Vulkan engine
 
+This is the current architecture and validation guide for the Android grading renderer. It describes the pinned RapidRAW 1.7 engine, the separate RawLens MHC reconstruction stage, the Vulkan execution path and the checks that have actually been run. It is the authoritative technical companion to the user-facing [README](../README.md).
+
+The presence of an offline shader pass or a parity test does not by itself establish sustained 30 fps playback or export on every phone. The validation section distinguishes exact-function checks, compiler checks and device-level measurements.
+
+
 Cinematic RAW Studio 0.2.0 uses RapidRAW 1.7.0 for preview and delivery. The active snapshot is pinned under `third_party/rapidraw-1.7-reference` and verified by `tools/verify_rapidraw_reference.py`. The [README](../README.md) lists the Android toolset.
 
 ## Implementation
