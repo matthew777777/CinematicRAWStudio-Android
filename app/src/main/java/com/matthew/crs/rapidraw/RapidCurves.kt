@@ -15,3 +15,23 @@ fun buildParametricPoints(settings: JSONObject): List<RapidPoint> {
     return xs.indices.map { i -> RapidPoint(xs[i]*255,(ys[i].coerceIn(0.0,1.0)*255+
         if(i==0) settings.getDouble("blackLevel") else if(i==xs.lastIndex) settings.getDouble("whiteLevel") else 0.0).coerceIn(0.0,255.0)) }
 }
+
+/** The engine's curve (shader.wgsl apply_curve): monotone Hermite between points. For drawing only. */
+fun curveAt(points: List<RapidPoint>, x: Double): Double {
+    if (x <= points.first().x) return points.first().y
+    if (x >= points.last().x) return points.last().y
+    val i = points.indexOfLast { it.x <= x }.coerceAtMost(points.size - 2)
+    val slopes = points.zipWithNext { a, b -> (b.y - a.y) / (b.x - a.x) }
+    fun tangent(k: Int): Double {
+        if (k == 0) return slopes.first()
+        if (k == points.lastIndex) return slopes.last()
+        return if (slopes[k - 1] * slopes[k] <= 0) 0.0 else (slopes[k - 1] + slopes[k]) / 2
+    }
+    var m0 = tangent(i); var m1 = tangent(i + 1); val d = slopes[i]
+    if (d == 0.0) { m0 = 0.0; m1 = 0.0 } else {
+        val a = m0 / d; val b = m1 / d; val s = a * a + b * b
+        if (s > 9) { val tau = 3 / sqrt(s); m0 = tau * a * d; m1 = tau * b * d }
+    }
+    val h = points[i + 1].x - points[i].x; val t = (x - points[i].x) / h; val t2 = t * t; val t3 = t2 * t
+    return ((2 * t3 - 3 * t2 + 1) * points[i].y + (t3 - 2 * t2 + t) * h * m0 + (-2 * t3 + 3 * t2) * points[i + 1].y + (t3 - t2) * h * m1).coerceIn(0.0, 255.0)
+}

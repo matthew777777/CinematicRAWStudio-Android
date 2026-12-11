@@ -8,6 +8,24 @@ import java.security.MessageDigest
 
 /** Imported resources are owned by the app so queued exports keep access after restart. */
 object RapidResourceStore {
+    data class Lut(val path: String, val name: String)
+    private fun folder(context: Context) = File(context.filesDir, "rapidraw-resources")
+    private fun index(context: Context) = AtomicFile(File(folder(context), "luts.json"))
+    /** Imported LUTs in name order. Files from before the library existed have no entry and stay usable by their grades. */
+    @Synchronized fun luts(context: Context): List<Lut> {
+        val file = index(context)
+        if (!file.baseFile.exists()) return emptyList()
+        val names = runCatching { org.json.JSONObject(String(file.readFully(), Charsets.UTF_8)) }.getOrElse { return emptyList() }
+        return names.keys().asSequence().map { Lut(File(folder(context), it).absolutePath, names.getString(it)) }
+            .filter { File(it.path).exists() }.sortedBy { it.name.lowercase() }.toList()
+    }
+    /** [name] null takes the LUT off the list. Its file stays: saved grades and projects may still use it. */
+    @Synchronized fun list(context: Context, path: String, name: String?) {
+        val names = org.json.JSONObject(); luts(context).forEach { names.put(File(it.path).name, it.name) }
+        if (name == null) names.remove(File(path).name) else names.put(File(path).name, name)
+        val file = index(context); folder(context).mkdirs(); val stream = file.startWrite()
+        try { stream.write(names.toString().toByteArray(Charsets.UTF_8)); file.finishWrite(stream) } catch (failure: Throwable) { file.failWrite(stream); throw failure }
+    }
     fun importLut(context: Context,uri: Uri): String {
         val name=com.matthew.crs.project.ProjectMedia.name(context,uri)
         val ext=name.substringAfterLast('.',"cube").lowercase()
@@ -17,6 +35,7 @@ object RapidResourceStore {
         val file=File(context.filesDir,"rapidraw-resources/$hash.$ext");file.parentFile!!.mkdirs()
         val atomic=AtomicFile(file);val stream=atomic.startWrite()
         try { stream.write(bytes);atomic.finishWrite(stream) } catch(failure: Throwable) { atomic.failWrite(stream);throw failure }
+        list(context, file.absolutePath, name.substringBeforeLast('.'))
         return file.absolutePath
     }
     private fun read(context: Context,uri: Uri): ByteArray = context.contentResolver.openInputStream(uri)?.use { input ->
