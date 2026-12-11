@@ -1,5 +1,8 @@
 # Historical renderer handoff — 2026-11-10
 
+> **Historical handoff note — 2026-11-10.** This records the state of the renderer replacement at that date. It is not a current setup checklist. Start from the current source and the [RapidRAW engine guide](rapidraw-engine.md); the [history removal record](rcd-history-removal-2026-11-10.md) explains what was retired.
+
+
 The November 10 implementation used
 `RapidMhcSource` with the pinned coherent MHC reference, `RapidComputeSession`
 and the RapidRAW host for editor, project monitoring and export. The old
