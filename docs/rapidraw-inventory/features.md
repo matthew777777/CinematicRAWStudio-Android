@@ -1,5 +1,8 @@
 # Reviewed feature and UI matrix
 
+This matrix describes upstream RapidRAW features reviewed during the migration. It is a reference and planning artefact, not a feature list for the current Android app. The status in each row applies to the migration checkpoint represented by this inventory; check the [current engine guide](../rapidraw-engine.md) for what is actually integrated.
+
+
 > Historical report: superseded by the current MHC/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
 
 
