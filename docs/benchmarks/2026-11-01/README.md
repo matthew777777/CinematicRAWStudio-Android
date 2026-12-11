@@ -1,5 +1,10 @@
 # Initial pipeline baseline — 2026-11-01
 
+> **Historical benchmark.** This report measures the Android pipeline that existed on 2026-11-01. That renderer was replaced; its architecture, timings and build instructions are not current implementation guidance or acceptance evidence. For the current renderer, see [RapidRAW engine](../../rapidraw-engine.md); for the removal history, see [RCD history removal](../../rcd-history-removal-2026-11-10.md).
+
+This report is retained so the earlier measurements and the reasons for the renderer change remain auditable. Do not compare its numbers directly with later reports unless the device, build, source footage and timing boundaries match.
+
+
 > Historical report: superseded by the current MHC/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
 
 
