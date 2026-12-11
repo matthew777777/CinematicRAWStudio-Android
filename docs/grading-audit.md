@@ -1,5 +1,10 @@
 # Grading audit — 2026-10-29
 
+> **Historical audit — 2026-10-29.** This comparison describes the earlier MLV-App-based grading pipeline. That backend has been removed and replaced by the current MHC/RapidRAW renderer. The feature table and measurements below are historical evidence only; they do not describe the shipping editor or establish current parity.
+
+For the current renderer and validation status, see [RapidRAW engine](rapidraw-engine.md). For the removal record, see [RCD history removal](rcd-history-removal-2026-11-10.md).
+
+
 > Historical report: superseded by the current MHC/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
 
 
