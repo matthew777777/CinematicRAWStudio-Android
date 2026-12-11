@@ -1,5 +1,9 @@
 # Pipeline baseline and parity harness
 
+> **Historical benchmark.** This harness measured the pre-RapidRAW Android processing pipeline. That backend has been removed. The measurements and commands below are retained for comparison and audit, not as current implementation instructions or performance acceptance. See [RapidRAW engine](rapidraw-engine.md) and [RCD history removal](rcd-history-removal-2026-11-10.md).
+
+This report is useful for understanding the old pipeline's costs and why it was replaced. Do not compare its frame rates with current measurements without matching source frames, build type, device state and timing boundaries.
+
 > Historical report: superseded by the current MHC/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
 
 
