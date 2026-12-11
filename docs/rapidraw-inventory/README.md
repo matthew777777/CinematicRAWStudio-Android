@@ -136,3 +136,8 @@ adjustment engines, RAW-tool dependencies, shaders, bridges, and fallback
 paths. Preserve the explicitly retained CRAW/RCD/AgX/ACES algorithms and
 projects/audio/export systems through new integration, as defined in
 [migration contract](../rapidraw-migration.md).
+
+
+## Vendored upstream README
+
+`third_party/rapidraw-1.7-reference/README.md` is retained as the upstream RapidRAW project README rather than rewritten as CRS documentation. It belongs to the pinned third-party source snapshot and is preserved for attribution and provenance. This directory's inventory and the CRS [engine guide](../rapidraw-engine.md) explain how that reference relates to the Android app.
