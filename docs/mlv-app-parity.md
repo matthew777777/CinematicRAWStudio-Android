@@ -5,6 +5,10 @@
 
 # MLV-App parity
 
+> **Historical checkpoint.** This document records parity tests for the retired MLV-App processing backend. It is retained for engineering history and must not be used as current architecture or release acceptance. The app now uses the MHC/RapidRAW renderer; see [RapidRAW engine](rapidraw-engine.md).
+
+The results below describe only the source pin, host build, Android build and test commands recorded at this checkpoint.
+
 Grading and raw-stage tools are MLV-App's own code (`third_party/mlv-app`,
 vendored unchanged from MLV-App c4357a3 by `tools/sync_mlvapp.sh`), with documented
 patches in `tools/patches/mlv-app/`. Parity is measured on a real
