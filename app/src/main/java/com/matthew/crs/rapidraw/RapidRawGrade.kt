@@ -4,7 +4,7 @@ package com.matthew.crs.rapidraw
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class RapidSection(val title: String, val key: String) { Basic("Basic","basic"), Curves("Curves","curves"), Color("Color","color"), Details("Details","details"), Effects("Effects","effects"), Masks("Masks","masks") }
+enum class RapidSection(val title: String, val key: String) { Basic("Basic","basic"), Curves("Curves","curves"), Color("Color","color"), Details("Details","details"), Effects("Effects","effects"), Luts("LUT","luts"), Masks("Masks","masks") }
 enum class RapidOutput(val title: String) { Upstream("RapidRAW"), FilamentAgX("AgX · Filament"), Aces2("ACES 2.0") }
 /** Encoding a scene-referred LUT expects; order matches set_crs_lut_input. */
 enum class LutInput(val title: String) { VLog("V-Log"), SLog3("S-Log3 / S-Gamut3.Cine"), LogC3("LogC3 / AWG3") }
@@ -24,7 +24,8 @@ class RapidSchema(defaultsJson: String, schemaJson: String) {
     fun range(key: String): ParameterRange? = schema.getJSONObject("ranges").optJSONObject(key)?.let { ParameterRange(it.getDouble("min"),it.getDouble("max"),it.getDouble("step")) }
     fun sectionKeys(section: RapidSection): List<String> = when(section) {
         RapidSection.Masks -> listOf("masks")
-        else -> schema.getJSONObject("sections").getJSONArray(section.key).let { a -> (0 until a.length()).map(a::getString) }
+        RapidSection.Luts -> keys.filter { it.startsWith("lut") }
+        else -> schema.getJSONObject("sections").getJSONArray(section.key).let { a -> (0 until a.length()).map(a::getString) }.filterNot { it.startsWith("lut") }
     }
     fun defaults(output: RapidOutput = RapidOutput.FilamentAgX) = create(JSONObject(defaults.toString()),output,LutInput.VLog)
     internal fun create(values: JSONObject, output: RapidOutput, lutInput: LutInput): RapidRawGrade {
@@ -70,6 +71,13 @@ class RapidSchema(defaultsJson: String, schemaJson: String) {
         }
         return RapidRawGrade(this, values.toString(),output,lutInput)
     }
+    /** A mask's own adjustments as a grade, so masks use the same controls. Missing keys are neutral. */
+    fun local(adjustments: JSONObject): RapidRawGrade {
+        val values = JSONObject(adjustments.toString())
+        keys.forEach { if (!values.has(it)) values.put(it, defaultValue(it)) }
+        values.keys().asSequence().toList().forEach { if (!defaults.has(it)) values.remove(it) }
+        return create(values.put("masks", JSONArray()), RapidOutput.FilamentAgX, LutInput.VLog)
+    }
     fun decode(serialized: String): RapidRawGrade {
         val o = JSONObject(serialized)
         require(o.getString("engine") == "rapidraw") { "Unsupported grade engine" }
@@ -102,16 +110,19 @@ class RapidSchema(defaultsJson: String, schemaJson: String) {
     }
 }
 class RapidRawGrade internal constructor(private val schema: RapidSchema, private val json: String, val output: RapidOutput, val lutInput: LutInput) {
-    fun value(key: String): Any = copyJson(JSONObject(json).get(key))
+    // Parsed once: a brush mask can hold thousands of points.
+    private val root by lazy { JSONObject(json) }
+    fun value(key: String): Any = copyJson(root.get(key))
+    fun parameters() = JSONObject(json)
     fun number(key: String) = (value(key) as Number).toDouble()
-    fun at(path: String): Any { var node: Any = JSONObject(json); for(key in path.split('.')) node = (node as JSONObject).get(key); return copyJson(node) }
+    fun at(path: String): Any { var node: Any = root; for(key in path.split('.')) node = (node as JSONObject).get(key); return copyJson(node) }
     fun withValue(key: String,value: Any) = schema.create(JSONObject(json).put(key,copyJson(value)),output,lutInput)
     fun withPath(path: String,value: Any): RapidRawGrade {
         val root = JSONObject(json); val keys = path.split('.'); var node = root
         for(key in keys.dropLast(1)) node = node.getJSONObject(key)
         node.put(keys.last(),copyJson(value)); return schema.create(root,output,lutInput)
     }
-    fun active(tool: String) = (value("activeTools") as JSONObject).optBoolean(tool,true)
+    fun active(tool: String) = (root.get("activeTools") as JSONObject).optBoolean(tool,true)
     fun withActive(tool: String,enabled: Boolean) = withPath("activeTools.$tool",enabled)
     fun withOutput(output: RapidOutput) = schema.create(JSONObject(json),output,lutInput)
     fun withLutInput(input: LutInput) = schema.create(JSONObject(json),output,input)

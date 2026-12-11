@@ -4,9 +4,14 @@ package com.matthew.crs.rapidraw
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -20,6 +25,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.dp
+import com.matthew.crs.project.ProjectFrameRenderer
 import com.matthew.crs.project.SequencePlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -29,6 +35,9 @@ import kotlin.math.*
 
 /** What the mask panel and the picture share. [player] is null in the engine preview without a take. */
 @Stable class GradeTools(val player: SequencePlayer?, private val scope: CoroutineScope) {
+    var section by mutableStateOf(RapidSection.Basic)
+    /** True while the before/after button is held. */
+    var comparing by mutableStateOf(false)
     var maskId by mutableStateOf<String?>(null)
     var componentId by mutableStateOf<String?>(null)
     var tint by mutableStateOf(true)
@@ -38,6 +47,12 @@ import kotlin.math.*
     /** True while a finger changes the picture's mask: the tint then shows even when it is off. */
     var touching by mutableStateOf(false)
 
+    /** Keeps the picture in step with the panel; masks only show while their section is open. */
+    @Composable fun Sync(grade: RapidRawGrade?, open: Boolean = true) {
+        val mask = if (open && section == RapidSection.Masks && (tint || touching)) grade?.let(::select)?.first?.optString("id") else null
+        val view = ProjectFrameRenderer.View(mask, comparing)
+        LaunchedEffect(player, view) { player?.show(view) }
+    }
     fun select(grade: RapidRawGrade): Pair<JSONObject, JSONObject>? {
         val mask = RapidMasks.list(grade).let { all -> all.firstOrNull { it.optString("id") == maskId } ?: all.lastOrNull() } ?: return null
         val parts = RapidMasks.components(mask)
@@ -255,5 +270,26 @@ private fun JSONObject.drag(shape: MaskShape, grip: Grip, start: JSONObject, fro
             if (optBoolean("smooth")) RapidMasks.smooth(points, true)
         }
         Grip.Paint, Grip.Pick -> Unit
+    }
+}
+
+/** Shows the ungraded picture while it is held. */
+@Composable internal fun CompareButton(tools: GradeTools, modifier: Modifier = Modifier) {
+    Box(modifier.size(48.dp).pointerInput(tools) {
+        awaitEachGesture {
+            awaitFirstDown().consume(); tools.comparing = true
+            try { do { val event = awaitPointerEvent(); event.changes.forEach { it.consume() } } while (event.changes.any { it.pressed }) }
+            finally { tools.comparing = false }
+        }
+    }.semantics { contentDescription = "Hold to see the picture before grading"; role = Role.Button }, contentAlignment = Alignment.Center) {
+        Icon(Icons.Default.Compare, null, tint = if (tools.comparing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable internal fun SectionTabs(tools: GradeTools) {
+    ScrollableTabRow(tools.section.ordinal, edgePadding = 4.dp, containerColor = MaterialTheme.colorScheme.surface, divider = {}) {
+        RapidSection.entries.forEach { item ->
+            Tab(tools.section == item, { tools.section = item }, Modifier.height(44.dp), text = { Text(item.title) })
+        }
     }
 }
