@@ -1,5 +1,8 @@
 # DCG/DSG CRAW14 interoperability
 
+This note defines the app's interoperability expectations for recordings whose stored RAW samples are 14-bit, including DCG/DSG modes. It focuses on preserving sample codes and bit-depth metadata across read, DNG export and CRAW conversion. It does **not** certify sensor ADC precision, dynamic range, or sustained capture cadence.
+
+
 CRAW payload bit depth is the stored sample range, independent of the camera's
 stock static white-level metadata. A verified RAW14 recording must use 14-bit
 payloads and preserve the original codes; no shift/mask to 10 bits is allowed.
