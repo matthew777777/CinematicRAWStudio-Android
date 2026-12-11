@@ -1,5 +1,8 @@
 # Source control instances
 
+This file is a generated source-level catalogue of control instances in the pinned RapidRAW reference. It records source locations and declared widget ranges; it does not prove that the Android app exposes those controls or supports their processing paths. See the [inventory overview](README.md) and [current Android engine guide](../rapidraw-engine.md).
+
+
 Generated lexical inventory of slider, wheel, switch/toggle, select/dropdown JSX instances. Conditional branches and repeated templates are separate instances. Buttons, canvas gestures, context menus, and runtime availability are covered by the reviewed feature matrix and frozen source, not inferred from this list.
 
 | Source | Widget | Label/value | Min | Max | Step |
