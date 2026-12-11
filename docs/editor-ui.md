@@ -1,5 +1,8 @@
 # Editor UI
 
+This guide describes the Android editor as it is implemented in the current app: the single-take grading view, project clip inspector, scopes and library layout. It is a UI guide, not a complete explanation of the image-processing algorithms; see [RapidRAW engine](rapidraw-engine.md) for the renderer and [Projects and export](projects-and-export.md) for timeline behaviour.
+
+
 The library opens a single take for grading or opens **Projects** for sequence editing. Both previews share the RapidRAW Vulkan grade controls.
 
 ## Grade a take or clip
