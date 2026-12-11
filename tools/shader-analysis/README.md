@@ -1,5 +1,10 @@
 # Android Vulkan shader analysis
 
+This guide compares offline compiler analysis for the Vulkan shader modules used by the Android app. It relies on the analyzer and licensed vendor compiler setup in a sibling RawLens checkout; this repository provides the wrapper and the CRS shader inputs, not a redistributed copy of Qualcomm's licensed compiler.
+
+Treat instruction counts, register estimates and offline occupancy estimates as compiler diagnostics. They do not measure runtime frame rate, GPU memory residency, thermal behaviour or sustained playback on a phone.
+
+
 This entry point uses the configured analyzer in the sibling RawLens checkout at `tools/shader-analysis/README.md`. Set `RAWLENS_ROOT` if the RawLens checkout is elsewhere. The licensed Qualcomm compiler stays in RawLens. The wrapper streams CRS SPIR-V into the existing Colima container and retains both vendors' JSON and input hashes.
 
 ```sh
