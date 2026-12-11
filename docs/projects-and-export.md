@@ -1,5 +1,8 @@
 # Projects and export
 
+This guide explains the Android sequence editor and its export paths. It distinguishes a saved project (an editable arrangement of source clips and grades) from a rendered video and from an original-source CinemaDNG conversion. These outputs have different purposes and preserve different information.
+
+
 The existing single-take editor remains available. The library's Projects button
 opens saved sequences; CinemaDNG is a separate original-source conversion action.
 
