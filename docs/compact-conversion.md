@@ -1,5 +1,10 @@
 # Same-directory CRAW Compact conversion
 
+This document describes the Android app's source-preserving conversion of an existing take to CRAW Compact (codec 4). It is a file-conversion workflow, not a camera recording mode and not a creative render/export. The operation creates a new file beside the source and leaves the original intact.
+
+Codec 4 is now deprecated in the shared format registry. Keep this document as an explanation of the compatibility path for older readers; for current archive recommendations, consult the [Spec codec guide](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/main/BENCHMARKS.md).
+
+
 The encoder/decoder default-branch commits were checked through GitHub on 2026-11-10 and the vendored library sources updated to match the local checkouts at those exact commits:
 
 - [Encoder 96f41089f7b4e593dde513c593f8c7fc3cb27536](https://github.com/matthew777777/CinematicRAWStudio-Encoder/commit/96f41089f7b4e593dde513c593f8c7fc3cb27536)
