@@ -1,5 +1,10 @@
 # RapidRAW Android editor migration inventory
 
+This directory is a frozen source inventory for the pinned upstream RapidRAW revision. It documents what existed upstream at that commit so engineers can review candidate features and parameter definitions. It is **not** a list of features implemented in the Android app.
+
+For the actual current Android implementation, read [RapidRAW engine](../rapidraw-engine.md). The feature matrix below is a migration/reference inventory, and its statuses must not be interpreted as shipping-app capabilities.
+
+
 > The generated inventory tracks upstream source. The Android [engine guide](../rapidraw-engine.md) describes the implemented subset.
 
 
