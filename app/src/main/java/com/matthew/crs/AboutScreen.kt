@@ -24,7 +24,7 @@ private data class Component(val name: String, val use: String, val license: Str
 private val COMPONENTS = listOf(
     Component("RapidRAW", "Vulkan grading engine · github.com/CyberTimon/RapidRAW", "AGPL-3.0", "rapidraw-AGPL-3.0.txt"),
     Component("Cinematic RAW Studio", "This app", "GPL-3.0-or-later", "GPL-3.0.txt"),
-    Component("RawLens", "Vulkan demosaic (coherent MHC) and preview pipeline", "GPL-3.0", "GPL-3.0.txt"),
+    Component("RawLens", "DualGreen Vulkan demosaic", "GPL-3.0", "GPL-3.0.txt"),
     Component("CinematicRAWStudio CRAW encoder and decoder", ".CRAW reading and decoding", "Apache-2.0", "Apache-2.0.txt"),
     Component("CRAW notices", "Required notices of the CRAW libraries", "Apache-2.0 NOTICE", "CRAW-NOTICE.txt"),
     Component("OpenColorIO ACES 2.0", "Reference SDR 100-nit Rec.709 / sRGB output transform", "BSD-3-Clause", "ocio-aces2.txt"),

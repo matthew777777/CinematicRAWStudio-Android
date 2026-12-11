@@ -7,7 +7,7 @@ import com.matthew.crs.CrawClip
 import java.io.Closeable
 
 /** CRAW decoding and DualGreen demosaic, followed by RapidRAW's camera calibration. */
-class RapidMhcSource private constructor(private val clip: CrawClip,private val proxy: Boolean,
+class RapidFrameSource private constructor(private val clip: CrawClip,private val proxy: Boolean,
     private val blob: HardwareBuffer?,private val camera: HardwareBuffer?, private val frameWidth: Int, private val frameHeight: Int,private val ownsClip: Boolean): Closeable {
     val info get()=clip.info
     val width get()=frameWidth
@@ -40,11 +40,11 @@ class RapidMhcSource private constructor(private val clip: CrawClip,private val 
     }
     override fun close() { camera?.close(); blob?.close(); if(ownsClip) clip.close() }
     companion object {
-        fun open(context: Context,uri: Uri,proxy: Boolean=true): RapidMhcSource {
+        fun open(context: Context,uri: Uri,proxy: Boolean=true): RapidFrameSource {
             val clip=CrawClip.open(context,uri) ?: error("Cannot open source: $uri")
             return fromClip(clip,proxy,true)
         }
-        internal fun fromClip(clip: CrawClip,proxy: Boolean,ownsClip: Boolean): RapidMhcSource {
+        internal fun fromClip(clip: CrawClip,proxy: Boolean,ownsClip: Boolean): RapidFrameSource {
             var blob: HardwareBuffer?=null; var camera: HardwareBuffer?=null
             try {
                 val width=if(proxy) clip.info.width/4*2 else clip.info.width and -2
@@ -55,7 +55,7 @@ class RapidMhcSource private constructor(private val clip: CrawClip,private val 
                         HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
                 } else camera=HardwareBuffer.create(width,height,HardwareBuffer.RGBA_FP16,1,
                     HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
-                return RapidMhcSource(clip,proxy,blob,camera,width,height,ownsClip)
+                return RapidFrameSource(clip,proxy,blob,camera,width,height,ownsClip)
             } catch(failure: Throwable) { camera?.close(); blob?.close(); if(ownsClip) clip.close(); throw failure }
         }
     }

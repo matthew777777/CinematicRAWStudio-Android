@@ -65,7 +65,7 @@ class ProjectInstrumentation : Instrumentation() {
             context.assets.open("rapidraw/schema.json").bufferedReader().use{it.readText()})
         val grade=schema.defaults(com.matthew.crs.rapidraw.RapidOutput.FilamentAgX)
         val dir=context.getExternalFilesDir("project-review")!!.resolve("rapidraw-source").apply{mkdirs()}
-        com.matthew.crs.rapidraw.RapidMhcSource.open(context,bayerSource(),proxy=true).use { source ->
+        com.matthew.crs.rapidraw.RapidFrameSource.open(context,bayerSource(),proxy=true).use { source ->
             com.matthew.crs.rapidraw.RapidComputeSession(source.width,source.height).use { compute ->
                 val start=System.nanoTime();val metadata=source.upload(0,compute)
                 report("Source ${source.info.width}x${source.info.height} -> ${source.width}x${source.height}; upload ${(System.nanoTime()-start)/1e6} ms; as-shot ${metadata.asShotTemperature} K / ${metadata.asShotTint}")

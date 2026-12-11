@@ -24,6 +24,20 @@ class RapidMigrationTest {
         assertEquals(0.0, migrated.number("motionBlurAmount"), 0.0)
         assertEquals(RapidSchema.VERSION, JSONObject(migrated.encode()).getInt("version"))
     }
+    @Test fun version2GradeGetsNeutralValuesForNewSettings() {
+        val old = JSONObject(RapidDefaults.schema.defaults().withValue("contrast", 12).encode())
+            .put("version", 2).put("sourceCommit", "00379017cb14f3fc398e69fa14b33b60af07c588")
+        old.remove("lutInput")
+        for (key in listOf("motionBlurFootage", "motionBlurShutter", "pixelateAmount", "shakeReductionEnabled", "video")) old.getJSONObject("parameters").remove(key)
+        val grade = RapidDefaults.schema.decode(old.toString())
+        assertEquals(12.0, grade.number("contrast"), 0.0)
+        assertEquals(0.0, grade.number("pixelateAmount"), 0.0)
+        assertEquals(LutInput.VLog, grade.lutInput)
+    }
+    @Test fun lutInputSurvivesSavingAndEdits() {
+        val grade = RapidDefaults.schema.defaults().withLutInput(LutInput.LogC3).withValue("exposure", 1.0).withOutput(RapidOutput.Aces2)
+        assertEquals(LutInput.LogC3, RapidDefaults.schema.decode(grade.encode()).lutInput)
+    }
     private fun source() = SourceAsset(uri="content://fixture/take",name="take.craw",kind=AssetKind.CRAW,
         durationUs=10_000_000,width=1920,height=1080,frames=300,fps=30.0,hasAudio=true)
     @Test fun everyOutputAndAllParametersSurviveProjectPersistence() {

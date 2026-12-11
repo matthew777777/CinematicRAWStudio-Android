@@ -62,7 +62,7 @@ class CrawClip private constructor(private var handle: Long, private val context
 
     /** Thumbnails use the same new engine as playback and export. */
     fun render(index: Int, bitmap: Bitmap, exposureEv: Float = 0f): Boolean = runCatching {
-        com.matthew.crs.rapidraw.RapidMhcSource.fromClip(this, proxy = true, ownsClip = false).use { source ->
+        com.matthew.crs.rapidraw.RapidFrameSource.fromClip(this, proxy = true, ownsClip = false).use { source ->
             com.matthew.crs.rapidraw.RapidComputeSession(source.width, source.height).use { compute ->
                 val metadata = source.upload(index, compute)
                 val grade = com.matthew.crs.rapidraw.RapidDefaults.schema.defaults().withValue("exposure", exposureEv.toDouble())
