@@ -119,7 +119,11 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         }
         metadata = source!!.upload(sample.sourceFrame, compute!!)
     }
-    fun render(project: SequenceProject, frame: Long): Bitmap {
+    /** What the monitor shows besides the saved grade; never part of an export. */
+    data class View(val overlayMask: String? = null, val original: Boolean = false)
+    private fun viewGrade(clip: SequenceClip, view: View) =
+        if (view.original) com.matthew.crs.rapidraw.RapidDefaults.schema.defaults(clip.grade.grade().output) else clip.grade.grade()
+    fun render(project: SequenceProject, frame: Long, view: View = View()): Bitmap {
         val monitorScale = if (proxy) minOf(1.0, 1280.0 / maxOf(project.width, project.height)) else 1.0
         val monitorWidth = (project.width * monitorScale).toInt().coerceAtLeast(2)
         val monitorHeight = (project.height * monitorScale).toInt().coerceAtLeast(2)
@@ -131,11 +135,13 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         val canvas = Canvas(out); canvas.drawColor(Color.BLACK)
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return out
         check(sample.clip.legacyGrade == null) { "Reset this clip's legacy grade before rendering" }
-        val key = "${sample.asset.uri}:${sample.sourceFrame}:${gradeHash(sample.clip.grade.encoded)}"
+        val key = "${sample.asset.uri}:${sample.sourceFrame}:${gradeHash(sample.clip.grade.encoded)}:$view"
         val cached = if (proxy) cache[key] else null
         val bitmap = if (cached != null) { metadata = cached.metadata; cached.bitmap } else {
             prepare(sample)
-            compute!!.render(sample.clip.grade.grade(), metadata!!).also { cacheFrame(key, it, metadata!!) }
+            viewGrade(sample.clip, view).let { grade ->
+                compute!!.render(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) })
+            }.also { cacheFrame(key, it, metadata!!) }
         }
         try {
             val scale = minOf(out.width.toFloat() / bitmap.width, out.height.toFloat() / bitmap.height)
@@ -153,6 +159,20 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         }
         prepare(sample)
         compute!!.writeP010(sample.clip.grade.grade(), metadata!!, image, project.width, project.height)
+    }
+    /** The clip at [frame] with [grade], at most [size] px wide: LUT previews. */
+    fun preview(project: SequenceProject, frame: Long, grade: com.matthew.crs.rapidraw.RapidRawGrade, size: Int): Bitmap? {
+        prepare(SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return null)
+        val full = compute!!.render(grade, metadata!!)
+        val scaled = Bitmap.createScaledBitmap(full, size, (size.toLong() * full.height / full.width).toInt().coerceAtLeast(1), true)
+        if (scaled !== full) full.recycle()
+        return scaled
+    }
+    /** Mask reference colour at source pixel ([x], [y]) of the clip at [frame]. */
+    fun pick(project: SequenceProject, frame: Long, x: Float, y: Float): FloatArray? {
+        prepare(SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return null)
+        val scale = metadata!!.coordinateScale; val session = compute!!
+        return session.pick((x * scale).toInt().coerceIn(0, session.width - 1), (y * scale).toInt().coerceIn(0, session.height - 1))
     }
     val asShotKelvin: Double? get() = metadata?.asShotTemperature
     private fun closeSource() {

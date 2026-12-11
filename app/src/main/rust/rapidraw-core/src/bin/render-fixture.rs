@@ -22,36 +22,28 @@ fn main()->Result<(),String> {
     println!("Adapter: {}",renderer.adapter_name);
     renderer.upload(&pixels,1)?;
     let identity=[1.0f32,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
-    let mut mhc_cases=Vec::new();
+    let mut demosaic_cases=Vec::new();
     for (phase,channels) in [[0,1,2,3],[1,0,3,2],[2,3,0,1],[3,2,1,0]].into_iter().enumerate() {
         let codes:Vec<u16>=(0..width*height).map(|i|64+((i*71+(i/width)*119)%960) as u16).collect();
         renderer.upload_bayer(&codes,channels,[64.0;4],1088.0,&identity,&identity,&[1.0;3])?;
         let words=renderer.camera_words()?;
-        for y in 0..height {for x in 0..width {
-            let q=((y&1)*2+(x&1)) as i32;
-            let c=if q==channels[0] {0} else if q==channels[3] {2} else {1};
-            let index=(y*width+x) as usize;
-            let expected=half::f16::from_f32(f32::from(codes[index]-64)/1024.0).to_bits();
-            if words[index*4+c]!=expected {return Err(format!("MHC phase {phase} changed a measured CFA sample"));}
-        }}
         let flat:Vec<u16>=(0..width*height).map(|i|{let x=i%width;let y=i/width;let q=((y&1)*2+(x&1)) as i32;
             if q==channels[0] {832} else if q==channels[3] {320} else {576}}).collect();
         renderer.upload_bayer(&flat,channels,[64.0;4],1088.0,&identity,&identity,&[1.0;3])?;
         let flat_rgb=renderer.camera_words()?;
-        let expected=[half::f16::from_f32(0.75).to_bits(),half::f16::from_f32(0.5).to_bits(),half::f16::from_f32(0.25).to_bits(),half::f16::ONE.to_bits()];
-        if flat_rgb.chunks_exact(4).any(|pixel|pixel!=expected) {return Err(format!("MHC phase {phase} changed a flat field"));}
+        if flat_rgb.chunks_exact(4).any(|pixel|pixel.iter().zip([0.75,0.5,0.25,1.0]).any(|(v,e)|(half::f16::from_bits(*v).to_f32()-e).abs()>0.001)) {return Err(format!("Demosaic phase {phase} changed a flat field"));}
         let rgba:Vec<f32>=words.iter().map(|v|half::f16::from_bits(*v).to_f32()).collect();
-        if rgba.iter().any(|v|!v.is_finite()||*v<0.0||*v>4.0) {return Err("Invalid MHC reconstruction".into());}
-        mhc_cases.push(serde_json::json!({"phase":phase,"channels":channels,"codes":codes,"rgba":rgba}));
+        if rgba.iter().any(|v|!v.is_finite()||*v<0.0||*v>4.0) {return Err("Invalid reconstruction".into());}
+        demosaic_cases.push(serde_json::json!({"phase":phase,"channels":channels,"codes":codes,"rgba":rgba}));
     }
-    std::fs::write(directory.join("mhc-gpu.json"),serde_json::to_vec(&serde_json::json!({"width":width,"height":height,"adapter":renderer.adapter_name,"cases":mhc_cases})).unwrap()).map_err(|e|e.to_string())?;
+    std::fs::write(directory.join("demosaic-gpu.json"),serde_json::to_vec(&serde_json::json!({"width":width,"height":height,"adapter":renderer.adapter_name,"cases":demosaic_cases})).unwrap()).map_err(|e|e.to_string())?;
     renderer.upload(&pixels,1)?;
     let defaults:serde_json::Value=serde_json::from_str(include_str!("../../../../assets/rapidraw/defaults.json")).map_err(|e|e.to_string())?;
     let mut cases=vec![("default",serde_json::json!({})),
         ("exposure",serde_json::json!({"exposure":1.0})),
         ("tonal",serde_json::json!({"contrast":25,"highlights":-45,"shadows":35})),
         ("detail",serde_json::json!({"sharpness":30,"clarity":25,"structure":20,"dehaze":15})),
-        ("noise",serde_json::json!({"lumaNoiseReduction":35,"colorNoiseReduction":40})),
+        ("pixelate",serde_json::json!({"pixelateAmount":60})),
         ("creative",serde_json::json!({"glowAmount":25,"halationAmount":20,"flareAmount":15})),
         ("grain",serde_json::json!({"grainAmount":50})),
         ("monochrome",serde_json::json!({"monochromeEnabled":true,"monochromeFilm":"infrared"})),
@@ -74,16 +66,43 @@ fn main()->Result<(),String> {
     let brush=serde_json::json!({"id":"brush","name":"Brush","visible":true,"invert":false,"opacity":100,"adjustments":{"exposure":-0.8},
         "subMasks":[{"id":"brush1","type":"brush","visible":true,"invert":false,"opacity":100,"mode":"additive","parameters":{"lines":[{"tool":"brush","brushSize":16,"feather":0.5,"points":[{"x":12,"y":12},{"x":42,"y":20}]}]}}]});
     cases.push(("mask-brush",serde_json::json!({"masks":[brush]})));
+    let shape=|kind:&str,parameters:serde_json::Value|serde_json::json!({"masks":[{"id":kind,"name":kind,"visible":true,"invert":false,"opacity":100,
+        "adjustments":{"exposure":0.8},"subMasks":[{"id":"s","type":kind,"visible":true,"invert":false,"opacity":100,"mode":"additive","parameters":parameters}]}]});
+    let corner=|x:i32,y:i32|serde_json::json!({"x":x,"y":y});
+    cases.push(("mask-rectangle",shape("rectangle",serde_json::json!({"centerX":32,"centerY":16,"width":24,"height":12,"rotation":10,"feather":0.2,"roundness":0.3}))));
+    cases.push(("mask-pen",shape("pen",serde_json::json!({"points":[corner(10,6),corner(50,8),corner(30,28)],"closed":true,"feather":0.1}))));
+    cases.push(("mask-color",shape("color",serde_json::json!({"targetX":40,"targetY":8,"tolerance":25,"grow":0,"feather":0}))));
+    cases.push(("mask-luminance",shape("luminance",serde_json::json!({"targetX":-1,"targetY":-1,"reference":[180.0,180.0,180.0],"tolerance":20,"grow":0,"feather":10}))));
+    cases.push(("overlay",shape("radial",serde_json::json!({"centerX":32,"centerY":16,"radiusX":20,"radiusY":12,"rotation":0,"feather":0.5}))));
     let mut cube=Vec::new();for b in 0..2 {for g in 0..2 {for r in 0..2 {cube.extend([1.0-r as f32,g as f32,b as f32]);}}}
+    let cube_copy=cube.clone();
     cases.push(("lut",serde_json::json!({"lutPath":"fixture://inverse-red","lutSize":2,"lutData":cube})));
+    let scene=|data:&Vec<f32>|serde_json::json!({"lutPath":"fixture://inverse-red","lutSize":2,"lutData":data,"lutIsSceneReferred":true});
+    let logs=[("lut-vlog",0),("lut-slog3",1),("lut-logc3",2)];
+    for (name,_) in logs {cases.push((name,scene(&cube_copy)));}
+    // Picking a pixel and masking that colour must affect the picked pixel fully.
+    let picked=renderer.pick(40,8)?;
+    if picked.iter().any(|v|!(0.0..=255.0).contains(v)) {return Err("Picked colour out of range".into());}
+    let picking=shape("color",serde_json::json!({"targetX":-1,"targetY":-1,"reference":picked,"tolerance":25,"grow":0,"feather":0}));
+    cases.push(("mask-picked",picking));
     let mut reference:Option<Vec<u8>>=None;let mut results=Vec::new();
     for (name,patch) in cases {
         let mut parameters=defaults.clone();for (key,value) in patch.as_object().unwrap(){parameters[key]=value.clone();}
         let mut packed=prepare(&parameters.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None)?;
         if name=="filament" {packed.set_crs_output(1)?;}
         if name=="aces2" {packed.set_crs_output(2)?;}
+        if let Some((_,mode))=logs.iter().find(|log|log.0==name) {packed.set_crs_lut_input(*mode)?;}
         let start=Instant::now();renderer.configure(&parameters.to_string(),1.0,true)?;
-        let output=renderer.render_configured8(packed)?;
+        let mut output=renderer.render_configured8(packed)?;
+        if name=="overlay" {
+            let plain=output;packed.set_crs_overlay(Some(0))?;output=renderer.render_configured8(packed)?;
+            if plain==output {return Err("Mask overlay is invisible".into());}
+        }
+        if name=="mask-picked" {
+            packed.set_crs_overlay(Some(0))?;let tinted=renderer.render_configured8(packed)?;packed.set_crs_overlay(None)?;
+            let at=((8*width+40)*4) as usize;
+            if output[at..at+3]==reference.as_ref().unwrap()[at..at+3]||tinted[at]<=tinted[at+1] {return Err("Picked colour is not inside its own mask".into());}
+        }
         let (output_width,output_height)=renderer.output_size();
         let precise=renderer.render16(packed)?;
         let assembled=renderer.render16_gpu_words(packed)?;
@@ -110,8 +129,76 @@ fn main()->Result<(),String> {
     renderer.configure(&defaults.to_string(),1.0,true)?;
     let restored=renderer.render_configured8(prepare(&defaults.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None)?)?;
     if restored!=reference.unwrap() {return Err("Resetting all host effects did not restore the exact default frame".into());}
+    check_demosaic()?;
+    check_denoise()?;
     std::fs::write(directory.join("report.json"),serde_json::to_vec_pretty(&serde_json::json!({"adapter":renderer.adapter_name,"width":width,"height":height,
         "scope":"Independent graph bring-up on synthetic linear RGBA16F; not reference image parity or throughput acceptance","cases":results})).unwrap()).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+/// Reconstruct scenes with known colour, in every Bayer phase.
+fn check_demosaic()->Result<(),String> {
+    const SIZE:u32=256;
+    let identity=[1.0f32,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0];
+    let mut renderer=RapidRenderer::new(SIZE,SIZE)?;
+    // Smooth colour with a slanted edge; and a neutral grille finer than the red/blue lattice.
+    let scene=|x:u32,y:u32|->[f32;3] {
+        let (x,y)=(x as f32,y as f32);let bright=if x+0.3*y>160.0 {0.9} else {0.35};
+        [0.55+0.3*(x/37.0).sin(),0.5+0.2*(y/29.0).cos(),0.4+0.25*((x+y)/43.0).sin()].map(|v|v*bright)
+    };
+    let grille=|x:u32,_:u32|->[f32;3] {[if x%5<2 {0.15} else {0.7};3]};
+    for channels in [[0,1,2,3],[1,0,3,2],[2,3,0,1],[3,2,1,0]] {
+        let mut reconstruct=|scene:&dyn Fn(u32,u32)->[f32;3]|->Result<(f64,f32,f64),String> {
+            let channel=|x:u32,y:u32|{let q=((y&1)*2+(x&1)) as i32;if q==channels[0] {0} else if q==channels[3] {2} else {1}};
+            let codes:Vec<u16>=(0..SIZE*SIZE).map(|i|(256.0+scene(i%SIZE,i/SIZE)[channel(i%SIZE,i/SIZE)]*16128.0).round() as u16).collect();
+            renderer.upload_bayer(&codes,channels,[256.0;4],16384.0,&identity,&identity,&[1.0;3])?;
+            let words=renderer.camera_words()?;let (mut squared,mut measured,mut colour)=(0f64,0f32,0f64);
+            for y in 0..SIZE {for x in 0..SIZE {
+                let truth=scene(x,y);let at=((y*SIZE+x)*4) as usize;
+                let got:[f32;3]=std::array::from_fn(|c|half::f16::from_bits(words[at+c]).to_f32());
+                for c in 0..3 {squared+=f64::from(got[c]-truth[c]).powi(2);}
+                let c=channel(x,y);measured=measured.max((got[c]-truth[c]).abs());
+                colour+=f64::from((got[0]-got[1]).abs()+(got[2]-got[1]).abs());
+            }}
+            let samples=f64::from(SIZE*SIZE);
+            Ok((-10.0*(squared/samples/3.0).log10(),measured,colour/samples))
+        };
+        let (psnr,measured,_)=reconstruct(&scene)?;let (_,_,false_colour)=reconstruct(&grille)?;
+        println!("demosaic {channels:?}: {psnr:.1} dB, measured samples within {measured:.5}, grille false colour {false_colour:.4}");
+        if psnr<45.0||measured>0.005 {return Err("Demosaic does not reproduce a smooth colour scene".into());}
+        if false_colour>0.06 {return Err("Moire guard leaves false colour on a grille".into());}
+    }
+    Ok(())
+}
+
+/// Photon and read noise on grey steps must get quieter without moving the mean.
+fn check_denoise()->Result<(),String> {
+    const SIZE:u32=512;
+    let mut state=0x1234_5678_9abc_def0u64;
+    let mut uniform=||{state^=state<<13;state^=state>>7;state^=state<<17;(state>>11) as f32/(1u64<<53) as f32};
+    let mut pixels=Vec::new();
+    for _y in 0..SIZE {for x in 0..SIZE {
+        let level=[0.03f32,0.1,0.25,0.5][(x*4/SIZE) as usize];
+        for _ in 0..3 {let noise=(0..12).map(|_|uniform()).sum::<f32>()-6.0;
+            pixels.push(half::f16::from_f32((level+noise*(0.0004*level+0.00001).sqrt()).max(0.0)).to_bits());}
+        pixels.push(half::f16::ONE.to_bits());
+    }}
+    let mut renderer=RapidRenderer::new(SIZE,SIZE)?;renderer.upload(&pixels,1)?;
+    let defaults:serde_json::Value=serde_json::from_str(include_str!("../../../../assets/rapidraw/defaults.json")).map_err(|e|e.to_string())?;
+    let mut measure=|luma:f64,color:f64|->Result<Vec<(f64,f64)>,String> {
+        let mut grade=defaults.clone();grade["lumaNoiseReduction"]=luma.into();grade["colorNoiseReduction"]=color.into();
+        renderer.configure(&grade.to_string(),1.0,true)?;
+        let out=renderer.render16(prepare(&grade.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None)?)?;
+        Ok((0..4).map(|step|{let values:Vec<f64>=(32..SIZE-32).flat_map(|y|(step*SIZE/4+32..(step+1)*SIZE/4-32).map(move |x|(x,y)))
+            .map(|(x,y)|half::f16::from_bits(out[((y*SIZE+x)*4+1) as usize]).to_f64()).collect();
+            let mean=values.iter().sum::<f64>()/values.len() as f64;
+            (mean,(values.iter().map(|v|(v-mean).powi(2)).sum::<f64>()/values.len() as f64).sqrt())}).collect())
+    };
+    let noisy=measure(0.0,0.0)?;let clean=measure(100.0,100.0)?;
+    for (a,b) in noisy.iter().zip(&clean) {
+        println!("denoise: mean {:.4} -> {:.4}, deviation {:.5} -> {:.5}",a.0,b.0,a.1,b.1);
+        if b.1>a.1*0.6||(a.0-b.0).abs()>0.01 {return Err("Noise reduction failed on synthetic sensor noise".into());}
+    }
     Ok(())
 }
 
@@ -139,6 +226,7 @@ fn benchmark_guided(directory: &std::path::Path) -> Result<(), String> {
         ("exposure", &[("exposure", 0.75), ("saturation", 10.0)][..]),
         ("tonal", &[("shadows", 30.0), ("highlights", -25.0)][..]),
         ("detail", &[("clarity", 30.0), ("dehaze", 15.0)][..]),
+        ("denoise", &[("lumaNoiseReduction", 40.0), ("colorNoiseReduction", 40.0)][..]),
     ] {
         let mut grade = defaults.clone();
         for &(key, value) in updates {

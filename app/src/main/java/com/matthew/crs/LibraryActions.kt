@@ -118,7 +118,7 @@ fun TakeActionsSheet(take: Take, onDismiss: () -> Unit, onEdit: () -> Unit, onIn
             Action(Icons.Default.VideoLibrary, "Add to project", onAddToProject)
             Action(Icons.Default.FileUpload, "Export video", onExport)
             Action(Icons.Default.Folder, "Export CinemaDNG", onExportDng)
-            Action(Icons.Default.Archive, "Convert to CRAW Compact", onCompact)
+            Action(Icons.Default.Archive, "Convert to CRAW Dense", onCompact)
             Action(Icons.Default.Info, "Info", onInfo)
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             Action(Icons.Default.DeleteOutline, "Delete take", onDelete, danger = true)

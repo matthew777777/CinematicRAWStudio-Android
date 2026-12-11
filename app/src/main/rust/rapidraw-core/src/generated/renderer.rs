@@ -1,11 +1,13 @@
-// Generated from RapidRAW 1.7 gpu/processor.rs and pipelines.rs, AGPL-3.0-or-later.
+// Generated from RapidRAW 1.7.3 render/gpu/pipelines.rs, processor.rs, AGPL-3.0-or-later. Do not edit.
+use std::collections::HashMap;
 use std::sync::Arc;
-use half::f16;
+use std::sync::atomic::{AtomicU64, Ordering};
 use image::{ImageBuffer, Luma};
 use wgpu::util::{DeviceExt, TextureDataOrder};
+use crate::agx::agx;
+use crate::color_space::with_shader_prelude;
 use crate::image_processing::{AllAdjustments, HslColor, MAX_MASKS, MaskAdjustments};
 use crate::render::{GpuContext, GpuImageEntry, Lut};
-use std::collections::HashMap;
 
 pub struct HighPrecisionPipeline {
     pub bgl: wgpu::BindGroupLayout,
@@ -15,12 +17,9 @@ pub struct HighPrecisionPipeline {
 }
 
 type SpecializedPipelines =
-    Arc<std::sync::Mutex<HashMap<(bool, u32), Option<wgpu::ComputePipeline>>>>;
+    Arc<std::sync::Mutex<HashMap<(RenderOutputPrecision, u32), Option<wgpu::ComputePipeline>>>>;
 
 pub const ALL_SHADER_FEATURES: u32 = u32::MAX;
-
-const F_NOISE_REDUCTION: u32 = 1;
-
 const F_HSL: u32 = 2;
 
 const F_MASKS: u32 = 4;
@@ -43,7 +42,19 @@ const F_AGX: u32 = 1024;
 
 const F_MONOCHROME: u32 = 2048;
 
-const F_GUIDED: u32 = 4096;
+const F_FRAME_VIEW: u32 = 4096;
+
+const F_GRAIN_SHIFT: u32 = 8192;
+
+const F_GUIDED: u32 = 16384;
+
+pub fn guided_needs(adjustments: &AllAdjustments) -> GuidedNeeds {
+    let features = shader_features(adjustments);
+    GuidedNeeds {
+        sharpen: features & F_SHARPEN != 0,
+        dehaze: features & F_DEHAZE != 0,
+    }
+}
 
 pub fn shader_features(adjustments: &AllAdjustments) -> u32 {
     let g = &adjustments.global;
@@ -64,11 +75,6 @@ pub fn shader_features(adjustments: &AllAdjustments) -> u32 {
         }
     };
     set(
-        F_NOISE_REDUCTION,
-        any(g.luma_noise_reduction, |m| m.luma_noise_reduction)
-            || any(g.color_noise_reduction, |m| m.color_noise_reduction),
-    );
-    set(
         F_HSL,
         hsl_nonzero(&g.hsl) || masks.iter().any(|m| hsl_nonzero(&m.hsl)),
     );
@@ -86,16 +92,24 @@ pub fn shader_features(adjustments: &AllAdjustments) -> u32 {
     set(F_LUT, g.has_lut == 1);
     set(
         F_CA,
-        g.chromatic_aberration_red_cyan.abs() > 0.000001
-            || g.chromatic_aberration_blue_yellow.abs() > 0.000001,
+        g.chromatic_aberration_red_cyan != 0.0 || g.chromatic_aberration_blue_yellow != 0.0,
     );
     set(F_AGX, g.tonemapper_mode == 1);
     set(F_MONOCHROME, g.monochrome.enabled == 1);
+    set(
+        F_FRAME_VIEW,
+        g.frame_view[0][3] != 0.0 && (g.vignette_amount != 0.0 || g.centré != 0.0),
+    );
+    set(
+        F_GRAIN_SHIFT,
+        g.grain_amount > 0.0 && (g.grain_shift_x != 0.0 || g.grain_shift_y != 0.0),
+    );
     set(F_GUIDED, g.centré != 0.0
         || any(g.contrast, |m| m.contrast)
         || any(g.clarity, |m| m.clarity)
         || any(g.structure, |m| m.structure)
         || any(g.dehaze, |m| m.dehaze)
+        || any(g.sharpness, |m| m.sharpness)
         || any(g.shadows, |m| m.shadows)
         || any(g.blacks, |m| m.blacks)
         || any(g.highlights, |m| m.highlights)
@@ -103,8 +117,24 @@ pub fn shader_features(adjustments: &AllAdjustments) -> u32 {
     features
 }
 
-pub fn high_precision_shader_source() -> String {
-    include_str!("shaders/shader.wgsl").replace("rgba8unorm, write>", "rgba16float, write>")
+pub fn output_shader_source(precision: RenderOutputPrecision) -> String {
+    let source = with_shader_prelude(&format!(
+        "{}{}{}\n{}",
+        agx().shader_constants(),
+        crate::hdr::shader_constants(),
+        include_str!("shaders/shader.wgsl"),
+        include_str!("shaders/lut.wgsl")
+    ));
+    match precision {
+        RenderOutputPrecision::EightBit => source,
+        RenderOutputPrecision::SixteenBit => source
+            .replace("rgba8unorm, write>", "rgba16uint, write>")
+            .replace(
+                "textureStore(output_texture, coords, color);",
+                "textureStore(output_texture, coords, vec4<u32>(round(saturate(color) * 65535.0)));",
+            ),
+        RenderOutputPrecision::Float => source.replace("rgba8unorm, write>", "rgba16float, write>"),
+    }
 }
 
 pub struct GpuPipelines {
@@ -147,12 +177,13 @@ pub struct GpuPipelines {
     pub main_shader_module: wgpu::ShaderModule,
     pub main_pipeline_layout: wgpu::PipelineLayout,
     pub specialized_pipelines: SpecializedPipelines,
-    pub high_precision_entries: Vec<wgpu::BindGroupLayoutEntry>,
-    pub high_precision_pipeline: std::sync::OnceLock<HighPrecisionPipeline>,
+    pub main_bgl_entries: Vec<wgpu::BindGroupLayoutEntry>,
+    pub sixteen_bit_pipeline: std::sync::OnceLock<HighPrecisionPipeline>,
+    pub float_pipeline: std::sync::OnceLock<HighPrecisionPipeline>,
     pub hsl_probe_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
     pub dummy_blur_view: wgpu::TextureView,
     pub dummy_lut_view: wgpu::TextureView,
-    pub dummy_lut_sampler: wgpu::Sampler,
+    pub lut_sampler: wgpu::Sampler,
     pub dummy_mask_view: wgpu::TextureView,
 }
 
@@ -256,7 +287,9 @@ impl GpuPipelines {
 
         let gf_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Guided Filter Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/guided.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                with_shader_prelude(include_str!("shaders/guided.wgsl")).into(),
+            ),
         });
 
         let gf_texture_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -342,7 +375,9 @@ impl GpuPipelines {
 
         let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Image Processing Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                output_shader_source(RenderOutputPrecision::EightBit).into(),
+            ),
         });
 
         let mut bind_group_layout_entries = vec![
@@ -490,11 +525,6 @@ impl GpuPipelines {
             cache: None,
         });
 
-        bind_group_layout_entries[1].ty = wgpu::BindingType::StorageTexture {
-            access: wgpu::StorageTextureAccess::WriteOnly,
-            format: wgpu::TextureFormat::Rgba16Float,
-            view_dimension: wgpu::TextureViewDimension::D2,
-        };
         let dummy_texture_desc = wgpu::TextureDescriptor {
             label: Some("Dummy Texture"),
             size: wgpu::Extent3d {
@@ -517,7 +547,7 @@ impl GpuPipelines {
             ..dummy_texture_desc
         });
         let dummy_lut_view = dummy_lut_texture.create_view(&Default::default());
-        let dummy_lut_sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let lut_sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let dummy_mask_view = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("Dummy Mask Texture Array"),
@@ -571,12 +601,13 @@ impl GpuPipelines {
             main_shader_module,
             main_pipeline_layout,
             specialized_pipelines: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            high_precision_entries: bind_group_layout_entries,
-            high_precision_pipeline: std::sync::OnceLock::new(),
+            main_bgl_entries: bind_group_layout_entries,
+            sixteen_bit_pipeline: std::sync::OnceLock::new(),
+            float_pipeline: std::sync::OnceLock::new(),
             hsl_probe_pipeline: std::sync::OnceLock::new(),
             dummy_blur_view,
             dummy_lut_view,
-            dummy_lut_sampler,
+            lut_sampler,
             dummy_mask_view,
         }
     }
@@ -589,11 +620,26 @@ pub struct Roi {
     pub height: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RenderOutputPrecision {
     #[default]
     EightBit,
     SixteenBit,
+    Float,
+}
+
+impl RenderOutputPrecision {
+    pub fn is_high(self) -> bool {
+        self != Self::EightBit
+    }
+
+    pub fn texture_format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::EightBit => wgpu::TextureFormat::Rgba8Unorm,
+            Self::SixteenBit => wgpu::TextureFormat::Rgba16Uint,
+            Self::Float => wgpu::TextureFormat::Rgba16Float,
+        }
+    }
 }
 
 pub struct RenderRequest<'a> {
@@ -613,6 +659,64 @@ fn read_texture_data_roi(
     size: wgpu::Extent3d,
     bytes_per_pixel: u32,
 ) -> Result<Vec<u8>, String> {
+    let unpadded_bytes_per_row = (bytes_per_pixel * size.width) as usize;
+    read_texture_rows(
+        device,
+        queue,
+        texture,
+        origin,
+        size,
+        bytes_per_pixel,
+        |mapped, padded_bytes_per_row| {
+            if padded_bytes_per_row == unpadded_bytes_per_row {
+                mapped.to_vec()
+            } else {
+                let mut unpadded_data =
+                    Vec::with_capacity(unpadded_bytes_per_row * size.height as usize);
+                for chunk in mapped.chunks(padded_bytes_per_row) {
+                    unpadded_data.extend_from_slice(&chunk[..unpadded_bytes_per_row]);
+                }
+                unpadded_data
+            }
+        },
+    )
+}
+
+pub(crate) fn read_buffer<T>(
+    context: &GpuContext,
+    buffer: &wgpu::Buffer,
+    consume: impl FnOnce(&[u8]) -> T,
+) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+    context
+        .device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv()
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let data = consume(&buffer.slice(..).get_mapped_range());
+    buffer.unmap();
+    Ok(data)
+}
+
+pub(crate) fn read_texture_rows<T>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    origin: wgpu::Origin3d,
+    size: wgpu::Extent3d,
+    bytes_per_pixel: u32,
+    consume: impl FnOnce(&[u8], usize) -> T,
+) -> Result<T, String> {
     let unpadded_bytes_per_row = bytes_per_pixel * size.width;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let padded_bytes_per_row = (unpadded_bytes_per_row + align - 1) & !(align - 1);
@@ -664,16 +768,7 @@ fn read_texture_data_roi(
 
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mapped = buffer_slice.get_mapped_range();
-        let data = if padded_bytes_per_row == unpadded_bytes_per_row {
-            mapped.to_vec()
-        } else {
-            let mut unpadded_data =
-                Vec::with_capacity((unpadded_bytes_per_row * size.height) as usize);
-            for chunk in mapped.chunks(padded_bytes_per_row as usize) {
-                unpadded_data.extend_from_slice(&chunk[..unpadded_bytes_per_row as usize]);
-            }
-            unpadded_data
-        };
+        let data = consume(&mapped, padded_bytes_per_row as usize);
         drop(mapped);
         output_buffer.unmap();
         data
@@ -694,6 +789,7 @@ struct BlurParams {
     _pad3: u32,
 }
 
+pub static NEXT_GPU_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 
 const BLUR_H_GROUP_WIDTH: u32 = 256;
 const BLUR_V_GROUP_SIZE: (u32, u32) = (8, 64);
@@ -715,6 +811,23 @@ const HZ_PATCH_RADIUS: f32 = 12.0;
 const HZ_GF_RADIUS: f32 = 48.0;
 const HZ_GF_EPS: f32 = 1.0e-3;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct GuidedNeeds {
+    pub sharpen: bool,
+    pub dehaze: bool,
+}
+
+impl GuidedNeeds {
+    pub const ALL: Self = Self {
+        sharpen: true,
+        dehaze: true,
+    };
+
+    pub fn covers(self, other: Self) -> bool {
+        (self.sharpen || !other.sharpen) && (self.dehaze || !other.dehaze)
+    }
+}
+
 pub struct GuidedTextures {
     pub coeffs: wgpu::TextureView,
     pub tone_base: wgpu::TextureView,
@@ -728,7 +841,7 @@ struct GfParams {
     radius: u32,
     is_raw: u32,
     eps: f32,
-    _pad: f32,
+    footage: u32,
 }
 
 pub struct GpuProcessor {
@@ -742,20 +855,23 @@ pub struct GpuProcessor {
         )>,
     >,
 
-    high_precision_tile: std::sync::OnceLock<HighPrecisionTile>,
+    high_precision_tile: std::sync::Mutex<Option<Arc<HighPrecisionTile>>>,
     tile_output_size: wgpu::Extent3d,
     adjustments_buffer: wgpu::Buffer,
     mask_cache: std::sync::Mutex<Option<MaskCache>>,
-    lut_cache: std::sync::Mutex<Option<LutCache>>,
+    pixelate_cache: std::sync::Mutex<Vec<(u64, Arc<GpuImageEntry>)>>,
+    denoise_cache: std::sync::Mutex<Vec<(u64, Arc<GpuImageEntry>)>>,
+    noise_profiles: std::sync::Mutex<Vec<(u64, Arc<crate::rapid_denoise::NoiseProfile>)>>,
     ping_pong_view: wgpu::TextureView,
     sharpness_blur_view: wgpu::TextureView,
     blur_source: std::sync::Mutex<Option<(u64, BlurParams)>>,
+    guided_scratch:
+        std::sync::Mutex<std::collections::HashMap<(&'static str, u32, u32), wgpu::TextureView>>,
 
     pub tile_output_texture: wgpu::Texture,
     pub tile_output_texture_view: wgpu::TextureView,
     full_image_size: wgpu::Extent3d,
-    display_textures: std::sync::OnceLock<DisplayTextures>,
-    export_textures: std::sync::OnceLock<DisplayTextures>,
+    display_textures: std::sync::Mutex<Option<Arc<DisplayTextures>>>,
 }
 
 struct HighPrecisionTile {
@@ -772,17 +888,12 @@ struct MaskCache {
     view: wgpu::TextureView,
 }
 
-struct LutCache {
-    lut: Arc<Lut>,
-    view: wgpu::TextureView,
-    sampler: wgpu::Sampler,
-}
-
 pub enum RenderedPixels {
     U8(Vec<u8>),
     U16(Vec<u16>),
 }
 
+pub const GPU_IMAGE_CACHE_ENTRIES: usize = 2;
 impl GpuProcessor {
     pub fn new(context: GpuContext, max_width: u32, max_height: u32) -> Result<Self, String> {
         let device = &context.device;
@@ -866,19 +977,21 @@ impl GpuProcessor {
             pipelines,
             blur_params_buffer,
             light_cache: std::sync::Mutex::new(None),
-            high_precision_tile: std::sync::OnceLock::new(),
+            high_precision_tile: std::sync::Mutex::new(None),
             tile_output_size: clamped_tile_size,
             adjustments_buffer,
             mask_cache: std::sync::Mutex::new(None),
-            lut_cache: std::sync::Mutex::new(None),
+            pixelate_cache: std::sync::Mutex::new(Vec::new()),
+            denoise_cache: std::sync::Mutex::new(Vec::new()),
+            noise_profiles: std::sync::Mutex::new(Vec::new()),
             ping_pong_view,
             sharpness_blur_view,
             blur_source: std::sync::Mutex::new(None),
+            guided_scratch: std::sync::Mutex::new(std::collections::HashMap::new()),
             tile_output_texture,
             tile_output_texture_view,
             full_image_size,
-            display_textures: std::sync::OnceLock::new(),
-            export_textures: std::sync::OnceLock::new(),
+            display_textures: std::sync::Mutex::new(None),
         })
     }
 
@@ -888,6 +1001,8 @@ impl GpuProcessor {
         width: u32,
         height: u32,
         is_raw: u32,
+        footage: bool,
+        needs: GuidedNeeds,
     ) -> GuidedTextures {
         let device = &self.context.device;
         let queue = &self.context.queue;
@@ -897,8 +1012,11 @@ impl GpuProcessor {
         let lw = ((width as f32 * k).round() as u32).max(1);
         let lh = ((height as f32 * k).round() as u32).max(1);
         let low_short = lw.min(lh) as f32;
-        let hw = lw.div_ceil(HZ_DIV).max(1);
-        let hh = lh.div_ceil(HZ_DIV).max(1);
+        let tonal = needs.sharpen || needs.dehaze;
+        let (hw, hh) = match needs.dehaze {
+            true => (lw.div_ceil(HZ_DIV).max(1), lh.div_ceil(HZ_DIV).max(1)),
+            false => (1, 1),
+        };
         let hcw = hw.div_ceil(GF_COARSE_DIV).max(1);
         let hch = hh.div_ceil(GF_COARSE_DIV).max(1);
 
@@ -930,29 +1048,51 @@ impl GpuProcessor {
                     radius,
                     is_raw,
                     eps,
-                    _pad: 0.0,
+                    footage: footage as u32,
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             })
         };
 
+        let mut scratch = self
+            .guided_scratch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !scratch.contains_key(&("GF Ping Pong", lw, lh)) {
+            scratch.clear();
+        }
+        let mut reuse = |label: &'static str, w: u32, h: u32| {
+            scratch
+                .entry((label, w, h))
+                .or_insert_with(|| make_view(label, w, h))
+                .clone()
+        };
+
         let moments = make_view("GF Moments", lw, lh);
-        let tmp = make_view("GF Ping Pong", lw, lh);
-        let blurred = make_view("GF Blurred", lw, lh);
-        let ab = make_view("GF Coeffs", lw, lh);
+        let tmp = reuse("GF Ping Pong", lw, lh);
+        let blurred = match (tonal, needs.sharpen) {
+            (false, _) => make_view("GF Blurred", 1, 1),
+            (true, false) => make_view("GF Blurred", lw, lh),
+            (true, true) => reuse("GF Blurred", lw, lh),
+        };
+        let ab = match needs.sharpen {
+            true => make_view("GF Coeffs", lw, lh),
+            false => reuse("GF Coeffs", lw, lh),
+        };
         let tw = lw.div_ceil(TB_FINE_DIV).max(1);
         let th = lh.div_ceil(TB_FINE_DIV).max(1);
         let bw = lw.div_ceil(TB_BROAD_DIV).max(1);
         let bh = lh.div_ceil(TB_BROAD_DIV).max(1);
-        let tb_luma = make_view("Tone Base Luma", tw, th);
-        let mut tb_ping = make_view("Tone Base Ping", tw, th);
-        let mut tb_pong = make_view("Tone Base Pong", tw, th);
-        let tb_coarse = make_view("Tone Base Coarse", bw, bh);
-        let tb_wide = make_view("Tone Base Wide", bw, bh);
-        let tb_fit = make_view("Tone Base Fit", bw, bh);
-        let hz_a = make_view("Haze Ping", hw, hh);
-        let hz_b = make_view("Haze Pong", hw, hh);
-        let hz_coarse = make_view("Haze Coarse", hcw, hch);
+        let tb_luma = reuse("Tone Base Luma", tw, th);
+        let mut tb_ping = reuse("Tone Base Ping", tw, th);
+        let mut tb_pong = reuse("Tone Base Pong", tw, th);
+        let tb_coarse = reuse("Tone Base Coarse", bw, bh);
+        let tb_wide = reuse("Tone Base Wide", bw, bh);
+        let tb_fit = reuse("Tone Base Fit", bw, bh);
+        let hz_a = reuse("Haze Ping", hw, hh);
+        let hz_b = reuse("Haze Pong", hw, hh);
+        let hz_coarse = reuse("Haze Coarse", hcw, hch);
+        drop(scratch);
         let haze = make_view("Haze Coeffs", hw, hh);
         let airlight = make_view("Haze Airlight", 3, 1);
 
@@ -1009,143 +1149,147 @@ impl GpuProcessor {
             &params_tonal,
             fine,
         );
-        pass(
-            &self.pipelines.gf_blur_h_pipeline,
-            &moments,
-            &moments,
-            &tmp,
-            &params_tonal,
-            fine,
-        );
-        pass(
-            &self.pipelines.gf_blur_v_pipeline,
-            &tmp,
-            &tmp,
-            &blurred,
-            &params_tonal,
-            fine,
-        );
-        pass(
-            &self.pipelines.gf_coeffs_pipeline,
-            &blurred,
-            &blurred,
-            &ab,
-            &params_tonal,
-            fine,
-        );
-        pass(
-            &self.pipelines.gf_blur_h_pipeline,
-            &ab,
-            &ab,
-            &tmp,
-            &params_tonal,
-            fine,
-        );
-        pass(
-            &self.pipelines.gf_blur_v_pipeline,
-            &tmp,
-            &tmp,
-            &blurred,
-            &params_tonal,
-            fine,
-        );
+        if tonal {
+            pass(
+                &self.pipelines.gf_blur_h_pipeline,
+                &moments,
+                &moments,
+                &tmp,
+                &params_tonal,
+                fine,
+            );
+            pass(
+                &self.pipelines.gf_blur_v_pipeline,
+                &tmp,
+                &tmp,
+                &blurred,
+                &params_tonal,
+                fine,
+            );
+            pass(
+                &self.pipelines.gf_coeffs_pipeline,
+                &blurred,
+                &blurred,
+                &ab,
+                &params_tonal,
+                fine,
+            );
+            pass(
+                &self.pipelines.gf_blur_h_pipeline,
+                &ab,
+                &ab,
+                &tmp,
+                &params_tonal,
+                fine,
+            );
+            pass(
+                &self.pipelines.gf_blur_v_pipeline,
+                &tmp,
+                &tmp,
+                &blurred,
+                &params_tonal,
+                fine,
+            );
+        }
 
-        pass(
-            &self.pipelines.hz_downsample_pipeline,
-            input_view,
-            input_view,
-            &hz_a,
-            &params_hz_patch,
-            half,
-        );
-        pass(
-            &self.pipelines.gf_box_down_pipeline,
-            &hz_a,
-            &hz_a,
-            &hz_coarse,
-            &params_hz_patch,
-            (hcw, hch),
-        );
-        pass(
-            &self.pipelines.hz_airlight_pipeline,
-            &hz_coarse,
-            &hz_coarse,
-            &airlight,
-            &params_hz_patch,
-            (1, 1),
-        );
-        pass(
-            &self.pipelines.hz_min_h_pipeline,
-            &hz_a,
-            &airlight,
-            &hz_b,
-            &params_hz_patch,
-            half,
-        );
-        pass(
-            &self.pipelines.hz_min_v_pipeline,
-            &hz_b,
-            &hz_b,
-            &hz_a,
-            &params_hz_patch,
-            half,
-        );
-        pass(
-            &self.pipelines.hz_max_h_pipeline,
-            &hz_a,
-            &hz_a,
-            &hz_b,
-            &params_hz_patch,
-            half,
-        );
-        pass(
-            &self.pipelines.hz_max_v_pipeline,
-            &hz_b,
-            &hz_b,
-            &hz_a,
-            &params_hz_patch,
-            half,
-        );
-        pass(
-            &self.pipelines.gf_blur_h_pipeline,
-            &hz_a,
-            &hz_a,
-            &hz_b,
-            &params_hz_gf,
-            half,
-        );
-        pass(
-            &self.pipelines.gf_blur_v_pipeline,
-            &hz_b,
-            &hz_b,
-            &hz_a,
-            &params_hz_gf,
-            half,
-        );
-        pass(
-            &self.pipelines.hz_coeffs_pipeline,
-            &hz_a,
-            &hz_a,
-            &hz_b,
-            &params_hz_gf,
-            half,
-        );
-        pass(
-            &self.pipelines.gf_blur_h_pipeline,
-            &hz_b,
-            &hz_b,
-            &hz_a,
-            &params_hz_gf,
-            half,
-        );
-        pass(
-            &self.pipelines.gf_blur_v_pipeline,
-            &hz_a,
-            &hz_a,
-            &haze,
-            &params_hz_gf,
-            half,
-        );
+        if needs.dehaze {
+            pass(
+                &self.pipelines.hz_downsample_pipeline,
+                input_view,
+                input_view,
+                &hz_a,
+                &params_hz_patch,
+                half,
+            );
+            pass(
+                &self.pipelines.gf_box_down_pipeline,
+                &hz_a,
+                &hz_a,
+                &hz_coarse,
+                &params_hz_patch,
+                (hcw, hch),
+            );
+            pass(
+                &self.pipelines.hz_airlight_pipeline,
+                &hz_coarse,
+                &hz_coarse,
+                &airlight,
+                &params_hz_patch,
+                (1, 1),
+            );
+            pass(
+                &self.pipelines.hz_min_h_pipeline,
+                &hz_a,
+                &airlight,
+                &hz_b,
+                &params_hz_patch,
+                half,
+            );
+            pass(
+                &self.pipelines.hz_min_v_pipeline,
+                &hz_b,
+                &hz_b,
+                &hz_a,
+                &params_hz_patch,
+                half,
+            );
+            pass(
+                &self.pipelines.hz_max_h_pipeline,
+                &hz_a,
+                &hz_a,
+                &hz_b,
+                &params_hz_patch,
+                half,
+            );
+            pass(
+                &self.pipelines.hz_max_v_pipeline,
+                &hz_b,
+                &hz_b,
+                &hz_a,
+                &params_hz_patch,
+                half,
+            );
+            pass(
+                &self.pipelines.gf_blur_h_pipeline,
+                &hz_a,
+                &hz_a,
+                &hz_b,
+                &params_hz_gf,
+                half,
+            );
+            pass(
+                &self.pipelines.gf_blur_v_pipeline,
+                &hz_b,
+                &hz_b,
+                &hz_a,
+                &params_hz_gf,
+                half,
+            );
+            pass(
+                &self.pipelines.hz_coeffs_pipeline,
+                &hz_a,
+                &hz_a,
+                &hz_b,
+                &params_hz_gf,
+                half,
+            );
+            pass(
+                &self.pipelines.gf_blur_h_pipeline,
+                &hz_b,
+                &hz_b,
+                &hz_a,
+                &params_hz_gf,
+                half,
+            );
+            pass(
+                &self.pipelines.gf_blur_v_pipeline,
+                &hz_a,
+                &hz_a,
+                &haze,
+                &params_hz_gf,
+                half,
+            );
+        }
 
         pass(
             &self.pipelines.gf_box_down_pipeline,
@@ -1310,26 +1454,28 @@ impl GpuProcessor {
             &params_tb_broad,
             fine,
         );
-        pass(
-            &self.pipelines.sh_level_pipeline,
-            input_view,
-            input_view,
-            &tmp,
-            &params_tonal,
-            fine,
-        );
-        pass(
-            &self.pipelines.sh_band_pipeline,
-            &tmp,
-            &blurred,
-            &ab,
-            &params_tonal,
-            fine,
-        );
+        if needs.sharpen {
+            pass(
+                &self.pipelines.sh_level_pipeline,
+                input_view,
+                input_view,
+                &tmp,
+                &params_tonal,
+                fine,
+            );
+            pass(
+                &self.pipelines.sh_band_pipeline,
+                &tmp,
+                &blurred,
+                &ab,
+                &params_tonal,
+                fine,
+            );
+        }
 
         queue.submit(Some(encoder.finish()));
         GuidedTextures {
-            coeffs: ab,
+            coeffs: if needs.sharpen { ab } else { blurred },
             tone_base: moments,
             haze,
             airlight,
@@ -1427,63 +1573,147 @@ impl GpuProcessor {
         view
     }
 
-    fn lut_view(&self, lut: &Arc<Lut>) -> (wgpu::TextureView, wgpu::Sampler) {
-        let mut cache = self.lut_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = cache.as_ref()
-            && Arc::ptr_eq(&c.lut, lut)
-        {
-            return (c.view.clone(), c.sampler.clone());
+    fn noise_profile(
+        &self,
+        input: &GpuImageEntry,
+    ) -> Result<Arc<crate::rapid_denoise::NoiseProfile>, String> {
+        let key = match input.footage {
+            true => input.noise_key,
+            false => input.id,
+        };
+        let mut profiles = self
+            .noise_profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, profile)) = profiles.iter().find(|(k, _)| *k == key) {
+            return Ok(Arc::clone(profile));
         }
-
-        let device = &self.context.device;
-        let queue = &self.context.queue;
-        let size = lut.size;
-        let mut rgba_lut_data_f16 = Vec::with_capacity(lut.data.len() / 3 * 4);
-        for chunk in lut.data.as_chunks::<3>().0 {
-            rgba_lut_data_f16.push(f16::from_f32(chunk[0]));
-            rgba_lut_data_f16.push(f16::from_f32(chunk[1]));
-            rgba_lut_data_f16.push(f16::from_f32(chunk[2]));
-            rgba_lut_data_f16.push(f16::ONE);
+        let profile = Arc::new(crate::rapid_denoise::estimate(
+            &self.context,
+            &input.texture_view,
+            (input.width, input.height),
+            input.is_raw == 1,
+        )?);
+        if profiles.len() >= GPU_IMAGE_CACHE_ENTRIES {
+            profiles.remove(0);
         }
-        let lut_texture = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("LUT 3D Texture"),
-                size: wgpu::Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: size,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            TextureDataOrder::MipMajor,
-            bytemuck::cast_slice(&rgba_lut_data_f16),
-        );
-        let view = lut_texture.create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-        *cache = Some(LutCache {
-            lut: Arc::clone(lut),
-            view: view.clone(),
-            sampler: sampler.clone(),
-        });
-        (view, sampler)
+        profiles.push((key, Arc::clone(&profile)));
+        Ok(profile)
     }
 
-    fn main_pipeline_for(&self, high_precision: bool, features: u32) -> wgpu::ComputePipeline {
-        let (generic, shader, layout) = if high_precision {
-            let hp = self.high_precision_pipeline();
+    pub fn denoised(
+        &self,
+        input: &GpuImageEntry,
+        request: &RenderRequest,
+        mask_view: &wgpu::TextureView,
+    ) -> Result<Option<Arc<GpuImageEntry>>, String> {
+        let layers =
+            (request.mask_bitmaps.len() as u32).min(mask_view.texture().depth_or_array_layers());
+        let Some(denoise) = crate::rapid_denoise::Denoise::new(&request.adjustments, layers)
+        else {
+            return Ok(None);
+        };
+        let mask_key = match denoise.masked() {
+            true => request.mask_cache_key,
+            false => Some(0),
+        };
+        let key = mask_key
+            .map(|mask_key| denoise.cache_key(input.id, mask_key));
+        let mut cache = self.denoise_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, entry)) = key.and_then(|key| cache.iter().find(|(k, _)| *k == key)) {
+            return Ok(Some(Arc::clone(entry)));
+        }
+        let profile = self.noise_profile(input)?;
+        if !profile.usable() {
+            return Ok(None);
+        }
+        let size = (input.width, input.height);
+        let output =
+            crate::rapid_compute::encode(&self.context, |enc| denoise.encode(
+                    enc,
+                    &input.texture_view,
+                    size,
+                    input.scale,
+                    input.is_raw == 1,
+                    mask_view,
+                    &profile,
+                ))?;
+        let entry = Arc::new(GpuImageEntry {
+            id: NEXT_GPU_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
+            texture: output.texture.clone(),
+            texture_view: output.view.clone(),
+            guided: input.guided.clone(),
+            is_raw: input.is_raw,
+            footage: input.footage,
+            width: input.width,
+            height: input.height,
+            scale: input.scale,
+            noise_key: input.noise_key,
+        });
+        if let Some(key) = key {
+            if cache.len() >= GPU_IMAGE_CACHE_ENTRIES {
+                cache.remove(0);
+            }
+            cache.push((key, Arc::clone(&entry)));
+        }
+        Ok(Some(entry))
+    }
+
+    pub fn pixelated(
+        &self,
+        input: &GpuImageEntry,
+        request: &RenderRequest,
+        mask_view: &wgpu::TextureView,
+    ) -> Result<Option<Arc<GpuImageEntry>>, String> {
+        let layers =
+            (request.mask_bitmaps.len() as u32).min(mask_view.texture().depth_or_array_layers());
+        let size = (input.width, input.height);
+        let Some(pixelation) =
+            crate::rapid_pixelate::Pixelation::new(&request.adjustments, size, layers)
+        else {
+            return Ok(None);
+        };
+        let key = request
+            .mask_cache_key
+            .map(|mask_key| pixelation.cache_key(input.id, mask_key));
+        let mut cache = self
+            .pixelate_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, entry)) = key.and_then(|key| cache.iter().find(|(k, _)| *k == key)) {
+            return Ok(Some(Arc::clone(entry)));
+        }
+        let output = crate::rapid_compute::encode(&self.context, |enc| {
+            pixelation.encode(enc, &input.texture_view, size, mask_view)
+        })?;
+        let entry = Arc::new(GpuImageEntry {
+            id: NEXT_GPU_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
+            texture: output.texture.clone(),
+            texture_view: output.view.clone(),
+            guided: Default::default(),
+            is_raw: input.is_raw,
+            footage: input.footage,
+            width: input.width,
+            height: input.height,
+            scale: input.scale,
+            noise_key: input.noise_key,
+        });
+        if let Some(key) = key {
+            if cache.len() >= GPU_IMAGE_CACHE_ENTRIES {
+                cache.remove(0);
+            }
+            cache.push((key, Arc::clone(&entry)));
+        }
+        Ok(Some(entry))
+    }
+
+    fn main_pipeline_for(
+        &self,
+        precision: RenderOutputPrecision,
+        features: u32,
+    ) -> wgpu::ComputePipeline {
+        let (generic, shader, layout) = if precision.is_high() {
+            let hp = self.high_precision_pipeline(precision);
             (&hp.pipeline, &hp.shader, &hp.layout)
         } else {
             (
@@ -1496,7 +1726,7 @@ impl GpuProcessor {
             return generic.clone();
         }
 
-        let key = (high_precision, features);
+        let key = (precision, features);
         let mut pipelines = self
             .pipelines
             .specialized_pipelines
@@ -1516,7 +1746,7 @@ impl GpuProcessor {
         let specialized_pipelines = Arc::clone(&self.pipelines.specialized_pipelines);
         std::thread::spawn(move || {
             let mut constants = vec![("FEATURES", features as f64)];
-            if high_precision {
+            if precision.is_high() {
                 constants.push(("HIGH_PRECISION_OUTPUT", 1.0));
             }
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1538,38 +1768,57 @@ impl GpuProcessor {
         generic.clone()
     }
 
-    pub fn display_textures(&self) -> &DisplayTextures {
-        self.display_textures.get_or_init(|| {
-            let descriptor = |label| wgpu::TextureDescriptor {
-                label: Some(label),
-                size: self.full_image_size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            };
-            let device = &self.context.device;
-            let working_texture = device.create_texture(&descriptor("Working Output Texture"));
-            let output_texture = device.create_texture(&descriptor("Full Output Texture"));
-            let output_texture_view = output_texture.create_view(&Default::default());
-            DisplayTextures {
-                working_texture,
-                output_texture,
-                output_texture_view,
-            }
-        })
+    pub fn display_textures(&self, format: wgpu::TextureFormat) -> Arc<DisplayTextures> {
+        let mut textures = self
+            .display_textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = textures.as_ref().filter(|t| t.format == format) {
+            return Arc::clone(existing);
+        }
+        let descriptor = |label| wgpu::TextureDescriptor {
+            label: Some(label),
+            size: self.full_image_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        };
+        let device = &self.context.device;
+        let working_texture = device.create_texture(&descriptor("Working Output Texture"));
+        let output_texture = device.create_texture(&descriptor("Full Output Texture"));
+        let output_texture_view = output_texture.create_view(&Default::default());
+        let created = Arc::new(DisplayTextures {
+            format,
+            working_texture,
+            output_texture,
+            output_texture_view,
+        });
+        *textures = Some(Arc::clone(&created));
+        created
     }
 
-    fn high_precision_pipeline(&self) -> &HighPrecisionPipeline {
-        self.pipelines.high_precision_pipeline.get_or_init(|| {
+    fn high_precision_pipeline(&self, precision: RenderOutputPrecision) -> &HighPrecisionPipeline {
+        let slot = if precision == RenderOutputPrecision::SixteenBit {
+            &self.pipelines.sixteen_bit_pipeline
+        } else {
+            &self.pipelines.float_pipeline
+        };
+        slot.get_or_init(|| {
             let device = &self.context.device;
+            let mut entries = self.pipelines.main_bgl_entries.clone();
+            entries[1].ty = wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: precision.texture_format(),
+                view_dimension: wgpu::TextureViewDimension::D2,
+            };
             let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("High Precision Main BGL"),
-                entries: &self.pipelines.high_precision_entries,
+                entries: &entries,
             });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("High Precision Pipeline Layout"),
@@ -1578,7 +1827,7 @@ impl GpuProcessor {
             });
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("High Precision Image Processing Shader"),
-                source: wgpu::ShaderSource::Wgsl(high_precision_shader_source().into()),
+                source: wgpu::ShaderSource::Wgsl(output_shader_source(precision).into()),
             });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("High Precision Compute Pipeline"),
@@ -1618,26 +1867,34 @@ impl GpuProcessor {
         })
     }
 
-    fn high_precision_tile(&self) -> &HighPrecisionTile {
-        self.high_precision_tile.get_or_init(|| {
-            let texture = self
-                .context
-                .device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("High Precision Tile Output Texture"),
-                    size: self.tile_output_size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::STORAGE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
-                });
-            let view = texture.create_view(&Default::default());
-            HighPrecisionTile { texture, view }
-        })
+    fn high_precision_tile(&self, format: wgpu::TextureFormat) -> Arc<HighPrecisionTile> {
+        let mut tile = self
+            .high_precision_tile
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = tile.as_ref().filter(|t| t.texture.format() == format) {
+            return Arc::clone(existing);
+        }
+        *tile = None;
+        let texture = self
+            .context
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("High Precision Tile Output Texture"),
+                size: self.tile_output_size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+        let view = texture.create_view(&Default::default());
+        let created = Arc::new(HighPrecisionTile { texture, view });
+        *tile = Some(Arc::clone(&created));
+        created
     }
 
     fn light_maps(
@@ -1666,44 +1923,43 @@ impl GpuProcessor {
         &self,
         input: &GpuImageEntry,
         mask_texture_view: &wgpu::TextureView,
-        request: RenderRequest,
+        mut request: RenderRequest,
         output_to_display: bool,
         output_precision: RenderOutputPrecision,
     ) -> Result<(RenderedPixels, u32, u32, u32, u32), String> {
+        if request.lut.is_none() {
+            request.adjustments.global.has_lut = 0;
+        }
+        request.adjustments.global.texel_scale = input.scale;
         let input_texture_view = &input.texture_view;
-        let (width, height) = (input.width, input.height);
         let features = shader_features(&request.adjustments);
-        let guided = (features & F_GUIDED != 0).then(|| {
-            input.guided.get_or_init(|| {
-                self.build_guided_coeffs(input_texture_view, width, height, input.is_raw)
-            })
-        });
+        let guided = (features & F_GUIDED != 0)
+            .then(|| self.guided_for(input, guided_needs(&request.adjustments)));
         let dummy = &self.pipelines.dummy_blur_view;
-        let gf_coeffs_view = guided.map_or(dummy, |textures| &textures.coeffs);
-        let tone_base_view = guided.map_or(dummy, |textures| &textures.tone_base);
-        let haze_view = guided.map_or(dummy, |textures| &textures.haze);
-        let airlight_view = guided.map_or(dummy, |textures| &textures.airlight);
+        let gf_coeffs_view = guided.as_ref().map_or(dummy, |textures| &textures.coeffs);
+        let tone_base_view = guided.as_ref().map_or(dummy, |textures| &textures.tone_base);
+        let haze_view = guided.as_ref().map_or(dummy, |textures| &textures.haze);
+        let airlight_view = guided.as_ref().map_or(dummy, |textures| &textures.airlight);
+        let (width, height) = (input.width, input.height);
         let device = &self.context.device;
         let queue = &self.context.queue;
         let scale = (width.min(height) as f32) / 1080.0;
         const MAX_MASK_BINDINGS: u32 = 1;
 
-        let high_precision_tile = if output_precision == RenderOutputPrecision::SixteenBit {
-            Some(self.high_precision_tile())
-        } else {
-            None
-        };
+        let display_textures =
+            output_to_display.then(|| self.display_textures(output_precision.texture_format()));
+
+        let high_precision_tile = output_precision
+            .is_high()
+            .then(|| self.high_precision_tile(output_precision.texture_format()));
         let output_pipeline = if request.hsl_probe {
             self.hsl_probe_pipeline().clone()
         } else {
-            self.main_pipeline_for(
-                high_precision_tile.is_some(),
-                features,
-            )
+            self.main_pipeline_for(output_precision, features)
         };
         let (output_bgl, output_tile_texture, output_tile_view, bytes_per_pixel) =
-            if let Some(high_precision_tile) = high_precision_tile {
-                let hp = self.high_precision_pipeline();
+            if let Some(high_precision_tile) = &high_precision_tile {
+                let hp = self.high_precision_pipeline(output_precision);
                 (
                     &hp.bgl,
                     &high_precision_tile.texture,
@@ -1727,12 +1983,9 @@ impl GpuProcessor {
         });
         let out_width = bounds.width;
         let out_height = bounds.height;
-        let (lut_texture_view, lut_sampler) = match &request.lut {
-            Some(lut) => self.lut_view(lut),
-            None => (
-                self.pipelines.dummy_lut_view.clone(),
-                self.pipelines.dummy_lut_sampler.clone(),
-            ),
+        let lut_texture_view = match &request.lut {
+            Some(lut) => crate::rapid_compute::lut_view(&self.context, lut),
+            None => self.pipelines.dummy_lut_view.clone(),
         };
 
         let adjustments = request.adjustments;
@@ -1757,9 +2010,10 @@ impl GpuProcessor {
         } else {
             (out_width * out_height * 4) as usize
         };
-        let mut final_pixels = match output_precision {
-            RenderOutputPrecision::EightBit => RenderedPixels::U8(vec![0u8; output_len]),
-            RenderOutputPrecision::SixteenBit => RenderedPixels::U16(vec![0u16; output_len]),
+        let mut final_pixels = if output_precision.is_high() {
+            RenderedPixels::U16(vec![0u16; output_len])
+        } else {
+            RenderedPixels::U8(vec![0u8; output_len])
         };
 
         let start_tile_x = bounds.x / TILE_SIZE;
@@ -1939,7 +2193,7 @@ impl GpuProcessor {
                 });
                 bind_group_entries.push(wgpu::BindGroupEntry {
                     binding: 4 + MAX_MASK_BINDINGS,
-                    resource: wgpu::BindingResource::Sampler(&lut_sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.pipelines.lut_sampler),
                 });
 
                 bind_group_entries.push(wgpu::BindGroupEntry {
@@ -2003,7 +2257,7 @@ impl GpuProcessor {
                 let crop_x_start = x_start - input_x_start;
                 let crop_y_start = y_start - input_y_start;
 
-                if output_to_display {
+                if let Some(display_textures) = &display_textures {
                     main_encoder.copy_texture_to_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: output_tile_texture,
@@ -2016,7 +2270,7 @@ impl GpuProcessor {
                             aspect: wgpu::TextureAspect::All,
                         },
                         wgpu::TexelCopyTextureInfo {
-                            texture: &self.display_textures_for_precision(output_precision).working_texture,
+                            texture: &display_textures.working_texture,
                             mip_level: 0,
                             origin: wgpu::Origin3d {
                                 x: x_start,
@@ -2095,55 +2349,86 @@ impl GpuProcessor {
 }
 
 pub struct DisplayTextures {
+    pub format: wgpu::TextureFormat,
     pub working_texture: wgpu::Texture,
     pub output_texture: wgpu::Texture,
     pub output_texture_view: wgpu::TextureView,
 }
 
-// CRS adapter: expose the upstream compute run without its Tauri/window layer.
-pub fn read_rgba8(device:&wgpu::Device,queue:&wgpu::Queue,texture:&wgpu::Texture,width:u32,height:u32)->Result<Vec<u8>,String> {
-    read_texture_data_roi(device,queue,texture,wgpu::Origin3d::ZERO,wgpu::Extent3d {width,height,depth_or_array_layers:1},4)
+// CRS adapter: run the upstream graph without its Tauri/window layer.
+impl GuidedCache {
+    fn covering(&self, needs: GuidedNeeds) -> Option<Arc<GuidedTextures>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            .filter(|(built, _)| built.covers(needs)).map(|(_, textures)| Arc::clone(textures))
+    }
 }
-pub fn read_rgba16(device:&wgpu::Device,queue:&wgpu::Queue,texture:&wgpu::Texture,width:u32,height:u32)->Result<Vec<u16>,String> {
-    let bytes=read_texture_data_roi(device,queue,texture,wgpu::Origin3d::ZERO,wgpu::Extent3d {width,height,depth_or_array_layers:1},8)?;
-    Ok(bytes.chunks_exact(2).map(|b|u16::from_ne_bytes([b[0],b[1]])).collect())
+/// Tone base, haze and scene statistics of one source frame, built on first use.
+#[derive(Clone, Default)]
+pub struct GuidedCache(Arc<std::sync::Mutex<Option<(GuidedNeeds, Arc<GuidedTextures>)>>>);
+
+pub fn read_rgba8(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    read_texture_data_roi(device, queue, texture, wgpu::Origin3d::ZERO, wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, 4)
 }
+pub fn read_rgba16(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, width: u32, height: u32) -> Result<Vec<u16>, String> {
+    read_rgba16_at(device, queue, texture, wgpu::Origin3d::ZERO, width, height)
+}
+pub fn read_rgba16_at(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, origin: wgpu::Origin3d, width: u32, height: u32) -> Result<Vec<u16>, String> {
+    let bytes = read_texture_data_roi(device, queue, texture, origin, wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, 8)?;
+    Ok(bytes.chunks_exact(2).map(|b| u16::from_ne_bytes([b[0], b[1]])).collect())
+}
+
+/// Per-frame colour/luminance masks and the frame they were last drawn for.
+pub type RangePass<'a> = &'a dyn Fn(&GpuImageEntry, &wgpu::TextureView) -> Result<(), String>;
+
 impl GpuProcessor {
-    fn run_configured(&self,input:&GpuImageEntry,request:RenderRequest,display:bool,precision:RenderOutputPrecision)->Result<(RenderedPixels,u32,u32,u32,u32),String> {
-        let mask = self.mask_view(request.mask_bitmaps, input.width, input.height, request.mask_cache_key);
-        self.run(input, &mask, request, display, precision)
+    fn guided_for(&self, input: &GpuImageEntry, needs: GuidedNeeds) -> Arc<GuidedTextures> {
+        if let Some(textures) = input.guided.covering(needs) {
+            return textures;
+        }
+        let textures = Arc::new(self.build_guided_coeffs(
+            &input.texture_view, input.width, input.height, input.is_raw, input.footage, needs,
+        ));
+        *input.guided.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((needs, Arc::clone(&textures)));
+        textures
     }
 
-    fn display_textures_for_precision(&self,precision:RenderOutputPrecision)->&DisplayTextures {
-        if precision==RenderOutputPrecision::EightBit {return self.display_textures();}
-        self.export_textures.get_or_init(|| {
-            let create=|label|self.context.device.create_texture(&wgpu::TextureDescriptor {
-                label:Some(label),size:self.full_image_size,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,
-                format:wgpu::TextureFormat::Rgba16Float,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::COPY_SRC,view_formats:&[] });
-            let working_texture=create("RapidRAW high-precision assembled frame");
-            let output_texture=create("RapidRAW high-precision output");
-            let output_texture_view=output_texture.create_view(&Default::default());
-            DisplayTextures {working_texture,output_texture,output_texture_view}
-        })
+    /// Upstream order: range masks, denoise, pixelate, then the grading pass.
+    fn run_configured(
+        &self,
+        input: &GpuImageEntry,
+        request: RenderRequest,
+        ranges: Option<RangePass>,
+        display: bool,
+        precision: RenderOutputPrecision,
+    ) -> Result<RenderedPixels, String> {
+        let mask = self.mask_view(request.mask_bitmaps, input.width, input.height, request.mask_cache_key);
+        if let Some(pass) = ranges {
+            pass(input, &mask)?;
+        }
+        let denoised = self.denoised(input, &request, &mask)?;
+        // Denoising keeps the source frame's statistics, as upstream does.
+        if denoised.is_some() && shader_features(&request.adjustments) & F_GUIDED != 0 {
+            self.guided_for(input, guided_needs(&request.adjustments));
+        }
+        let source = denoised.as_deref().unwrap_or(input);
+        let pixelated = self.pixelated(source, &request, &mask)?;
+        let source = pixelated.as_deref().unwrap_or(source);
+        self.run(source, &mask, request, display, precision).map(|result| result.0)
     }
-    pub fn render_frame16_gpu(&self,input:&GpuImageEntry,request:RenderRequest)->Result<&DisplayTextures,String> {
-        self.run_configured(input,request,true,RenderOutputPrecision::SixteenBit)?;
-        Ok(self.display_textures_for_precision(RenderOutputPrecision::SixteenBit))
+
+    pub fn render_frame_gpu(&self, input: &GpuImageEntry, request: RenderRequest, ranges: Option<RangePass>) -> Result<Arc<DisplayTextures>, String> {
+        self.run_configured(input, request, ranges, true, RenderOutputPrecision::EightBit)?;
+        Ok(self.display_textures(wgpu::TextureFormat::Rgba8Unorm))
     }
-    pub fn render_frame16(&self, input: &GpuImageEntry, request: RenderRequest) -> Result<Vec<u16>, String> {
-        match self.run_configured(input, request, false, RenderOutputPrecision::SixteenBit)?.0 {
+    /// Half-float frame for P010 delivery; never rounded through 8 bits.
+    pub fn render_frame16_gpu(&self, input: &GpuImageEntry, request: RenderRequest, ranges: Option<RangePass>) -> Result<Arc<DisplayTextures>, String> {
+        self.run_configured(input, request, ranges, true, RenderOutputPrecision::Float)?;
+        Ok(self.display_textures(wgpu::TextureFormat::Rgba16Float))
+    }
+    pub fn render_frame16(&self, input: &GpuImageEntry, request: RenderRequest, ranges: Option<RangePass>) -> Result<Vec<u16>, String> {
+        match self.run_configured(input, request, ranges, false, RenderOutputPrecision::Float)? {
             RenderedPixels::U16(values) => Ok(values),
             _ => Err("Unexpected pixel precision".into()),
         }
-    }
-    pub fn render_frame8(&self, input: &GpuImageEntry, request: RenderRequest) -> Result<Vec<u8>, String> {
-        match self.run_configured(input, request, false, RenderOutputPrecision::EightBit)?.0 {
-            RenderedPixels::U8(values) => Ok(values),
-            _ => Err("Unexpected pixel precision".into()),
-        }
-    }
-    pub fn render_frame_gpu(&self, input: &GpuImageEntry, request: RenderRequest) -> Result<&DisplayTextures, String> {
-        self.run_configured(input, request, true, RenderOutputPrecision::EightBit)?;
-        Ok(self.display_textures())
     }
 }

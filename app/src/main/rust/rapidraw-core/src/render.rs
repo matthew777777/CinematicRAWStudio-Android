@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 #[path="resources.rs"]
 mod resources;
-use crate::renderer::{GpuPipelines, GpuProcessor, GuidedTextures, RenderRequest};
+use crate::renderer::{GpuPipelines, GpuProcessor, GuidedCache, RenderRequest};
 use crate::image_processing::AllAdjustments;
 
 #[derive(Clone)]
@@ -19,9 +19,15 @@ pub struct GpuImageEntry {
     pub texture: wgpu::Texture,
     pub texture_view: wgpu::TextureView,
     pub is_raw: u32,
-    pub guided: OnceLock<GuidedTextures>,
+    pub guided: GuidedCache,
     pub width: u32,
     pub height: u32,
+    /// Frame scale relative to the full source, for noise levels.
+    pub scale: f32,
+    /// Video: use fixed tone statistics so grades do not flicker between frames.
+    pub footage: bool,
+    /// Frames of one clip share a noise estimate.
+    pub noise_key: u64,
 }
 #[derive(Debug, Clone)]
 pub struct Lut { pub size: u32, pub data: Vec<f32> }
@@ -32,11 +38,12 @@ pub struct RapidRenderer {
     processor: GpuProcessor,
     input: Option<GpuImageEntry>,
     next_id: u64,
+    noise_key: u64,
     width: u32,
     height: u32,
     camera_source: Option<wgpu::Texture>,
     camera_pipeline: OnceLock<wgpu::ComputePipeline>,
-    mhc: Option<crate::mhc::MhcPipeline>,
+    demosaic: Option<crate::dualgreen::DualGreenPipeline>,
     resources: resources::RenderResources,
     delivery: std::sync::Mutex<Option<crate::delivery::P010Delivery>>,
 }
@@ -62,7 +69,7 @@ impl RapidRenderer {
         let scope=context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let processor=GpuProcessor::new(context.clone(),width,height)?;
         if let Some(error)=pollster::block_on(scope.pop()) {return Err(error.to_string());}
-        Ok(Self { adapter_name,context,processor,input:None,next_id:1,width,height,camera_source:None,camera_pipeline:OnceLock::new(),mhc:None,resources:Default::default(),delivery:std::sync::Mutex::new(None) })
+        Ok(Self { adapter_name,context,processor,input:None,next_id:1,noise_key:0,width,height,camera_source:None,camera_pipeline:OnceLock::new(),demosaic:None,resources:Default::default(),delivery:std::sync::Mutex::new(None) })
     }
 
     /// Accept scene-linear working-space RGBA16F, not uncalibrated camera RGB.
@@ -92,45 +99,46 @@ impl RapidRenderer {
             wgpu::Extent3d{width:self.width,height:self.height,depth_or_array_layers:1});
         let view=texture.create_view(&Default::default());
         self.input=Some(GpuImageEntry{id:self.next_id,texture,texture_view:view,
-            is_raw,guided:OnceLock::new(),width:self.width,height:self.height});
+            is_raw,guided:GuidedCache::default(),width:self.width,height:self.height,
+            scale:1.0,footage:true,noise_key:self.noise_key});
         self.next_id=self.next_id.checked_add(1).ok_or("Source identity overflow")?;
         Ok(())
     }
 
-    /// MHC camera-linear -> RapidRAW's calibrated scene-linear working space.
+    /// Camera-linear -> RapidRAW's calibrated scene-linear working space.
     /// Matrix/WB derivation uses the unchanged upstream dual-illuminant routines.
     pub fn upload_camera(&mut self, words:&[u16],matrix_a:&[f32],matrix_d65:&[f32],neutral:&[f32]) -> Result<crate::white_balance::WhiteBalance,String> {
         self.calibrate_camera(Some(words),matrix_a,matrix_d65,neutral)
     }
     pub fn upload_bayer(&mut self, words:&[u16],channels:[i32;4],levels:[f32;4],white:f32,matrix_a:&[f32],matrix_d65:&[f32],neutral:&[f32]) -> Result<crate::white_balance::WhiteBalance,String> {
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        if self.mhc.is_none() { self.mhc=Some(crate::mhc::MhcPipeline::new(&self.context,self.width,self.height)?); }
+        if self.demosaic.is_none() { self.demosaic=Some(crate::dualgreen::DualGreenPipeline::new(&self.context,self.width,self.height)?); }
         if self.camera_source.is_none() {
             self.camera_source=Some(self.context.device.create_texture(&wgpu::TextureDescriptor {
-                label:Some("MHC camera-linear source"),size:wgpu::Extent3d {width:self.width,height:self.height,depth_or_array_layers:1},
+                label:Some("Camera-linear source"),size:wgpu::Extent3d {width:self.width,height:self.height,depth_or_array_layers:1},
                 mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba16Float,
                 usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::STORAGE_BINDING|wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::COPY_SRC,view_formats:&[] }));
         }
-        self.mhc.as_ref().unwrap().run(&self.context,words,channels,levels,white,self.camera_source.as_ref().unwrap())?;
+        self.demosaic.as_ref().unwrap().run(&self.context,words,channels,levels,white,self.camera_source.as_ref().unwrap())?;
         let result=self.calibrate_camera(None,matrix_a,matrix_d65,neutral);
         if let Some(error)=pollster::block_on(scope.pop()) { return Err(error.to_string()); }
         result
     }
     fn calibrate_camera(&mut self, words:Option<&[u16]>,matrix_a:&[f32],matrix_d65:&[f32],neutral:&[f32]) -> Result<crate::white_balance::WhiteBalance,String> {
-        use crate::white_balance::{WhiteBalance,camera_to_srgb};
+        use crate::white_balance::{WhiteBalance,camera_to_working};
         use wgpu::util::DeviceExt;
         if matrix_a.len()!=9||matrix_d65.len()!=9||neutral.len()!=3||
             matrix_a.iter().chain(matrix_d65).chain(neutral).any(|v|!v.is_finite())||neutral.iter().any(|v|*v<=0.0) {
             return Err("Invalid camera calibration".into());
         }
         let (wb,matrix)=WhiteBalance::from_dual_illuminant_camera_neutral(matrix_a,matrix_d65,neutral).ok_or("Cannot resolve camera white balance")?;
-        let columns=camera_to_srgb(&matrix,neutral).ok_or("Cannot resolve camera-to-working-space matrix")?;
+        let columns=camera_to_working(&matrix,neutral).ok_or("Cannot resolve camera-to-working-space matrix")?;
         if words.is_some_and(|v|v.len()!=self.width as usize*self.height as usize*4){return Err("Camera source length mismatch".into());}
         let device=&self.context.device;let queue=&self.context.queue;
         let make=|label:&'static str,usage|device.create_texture(&wgpu::TextureDescriptor{
             label:Some(label),size:wgpu::Extent3d{width:self.width,height:self.height,depth_or_array_layers:1},
             mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba16Float,usage,view_formats:&[]});
-        let camera=self.camera_source.take().unwrap_or_else(||make("MHC camera source",wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST));
+        let camera=self.camera_source.take().unwrap_or_else(||make("Camera source",wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST));
         self.resources.reset_source();
         if self.input.as_ref().is_some_and(|i|i.width!=self.width||i.height!=self.height) {self.processor=GpuProcessor::new(self.context.clone(),self.width,self.height)?;}
         let linear=self.input.take().filter(|entry|entry.width==self.width&&entry.height==self.height).map(|entry|entry.texture).unwrap_or_else(||make("RapidRAW calibrated source",wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::STORAGE_BINDING|wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::COPY_SRC));
@@ -140,7 +148,7 @@ impl RapidRenderer {
         let mut packed=Vec::new();for column in columns {packed.extend(column);packed.push(0.0f32);}
         let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("Camera calibration"),contents:bytemuck::cast_slice(&packed),usage:wgpu::BufferUsages::UNIFORM});
         let pipeline=self.camera_pipeline.get_or_init(||{
-            let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("MHC working-space adapter"),source:wgpu::ShaderSource::Wgsl(r#"
+            let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("Camera working-space adapter"),source:wgpu::ShaderSource::Wgsl(r#"
 struct Camera { matrix: mat3x3<f32> }
 @group(0) @binding(0) var camera: texture_2d<f32>;
 @group(0) @binding(1) var linear: texture_storage_2d<rgba16float,write>;
@@ -153,10 +161,10 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     textureStore(linear,id.xy,vec4<f32>(calibration.matrix*value.rgb,value.a));
 }
 "#.into())});
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("MHC working-space adapter"),layout:None,module:&shader,entry_point:Some("main"),compilation_options:Default::default(),cache:None})
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("Camera working-space adapter"),layout:None,module:&shader,entry_point:Some("main"),compilation_options:Default::default(),cache:None})
         });
         let camera_view=camera.create_view(&Default::default());let view=linear.create_view(&Default::default());
-        let bindings=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("MHC calibration bindings"),layout:&pipeline.get_bind_group_layout(0),entries:&[
+        let bindings=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("Camera calibration bindings"),layout:&pipeline.get_bind_group_layout(0),entries:&[
             wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&camera_view)},
             wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&view)},
             wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()}]});
@@ -164,11 +172,32 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         {let mut pass=encoder.begin_compute_pass(&Default::default());pass.set_pipeline(pipeline);pass.set_bind_group(0,&bindings,&[]);pass.dispatch_workgroups(self.width.div_ceil(8),self.height.div_ceil(8),1);}
         queue.submit(Some(encoder.finish()));
         self.input=Some(GpuImageEntry{id:self.next_id,texture:linear,texture_view:view,
-            is_raw:1,guided:OnceLock::new(),width:self.width,height:self.height});
+            is_raw:1,guided:GuidedCache::default(),width:self.width,height:self.height,
+            scale:1.0,footage:true,noise_key:self.noise_key});
         self.camera_source=Some(camera);self.next_id=self.next_id.checked_add(1).ok_or("Source identity overflow")?;
         Ok(wb)
     }
 
+    /// Colour and luminance masks read the current frame, so they run on every render.
+    fn range_pass<'a>(&'a self)->Option<Box<dyn Fn(&GpuImageEntry,&wgpu::TextureView)->Result<(),String>+'a>> {
+        self.resources.ranges.as_ref().map(|ranges|Box::new(move |input:&GpuImageEntry,mask:&wgpu::TextureView|
+            ranges.encode(&self.context,&input.texture_view,mask)) as Box<dyn Fn(&GpuImageEntry,&wgpu::TextureView)->Result<(),String>+'a>)
+    }
+    /// Mean mask colour around a pixel, in the 0-255 units of `range_mask.wgsl`.
+    /// Storing it keeps a colour mask on its subject while the picture moves.
+    pub fn pick(&self,x:u32,y:u32)->Result<[f32;3],String> {
+        const SIDE:u32=5;
+        use crate::color_space::{fit_gamut,srgb_decode,srgb_encode,working_to_srgb};
+        let input=self.input.as_ref().ok_or("No source frame")?;
+        if x>=self.width||y>=self.height||self.width<SIDE||self.height<SIDE {return Err("Picked point is outside the picture".into());}
+        let origin=wgpu::Origin3d {x:(x.max(SIDE/2)-SIDE/2).min(self.width-SIDE),y:(y.max(SIDE/2)-SIDE/2).min(self.height-SIDE),z:0};
+        let words=crate::renderer::read_rgba16_at(&self.context.device,&self.context.queue,&input.texture,origin,SIDE,SIDE)?;
+        let mut linear=[0f32;3];
+        for pixel in words.chunks_exact(4) {for c in 0..3 {linear[c]+=half::f16::from_bits(pixel[c]).to_f32().max(0.0)/(SIDE*SIDE) as f32;}}
+        let toned=linear.map(|v|{let e=srgb_encode(v.clamp(0.0,1.0)).powf(1.0/1.1);srgb_decode(e+(e*e*(3.0-2.0*e)-e)*0.75)});
+        let srgb=fit_gamut((working_to_srgb()*glam::Vec3::from_array(toned)).to_array(),&[None;3]);
+        Ok(srgb.map(|v|(srgb_encode(v.clamp(0.0,1.0))*255.0+0.5).floor()))
+    }
     pub fn camera_words(&self)->Result<Vec<u16>,String> {
         let camera=self.camera_source.as_ref().ok_or("No camera frame")?;
         crate::renderer::read_rgba16(&self.context.device,&self.context.queue,camera,self.width,self.height)
@@ -184,7 +213,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         let input=self.input.as_ref().ok_or("No source frame uploaded")?;
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result=self.processor.render_frame_gpu(input,RenderRequest{adjustments:parameters,mask_bitmaps:masks,
-            mask_cache_key:None,lut,roi:None,hsl_probe:false}).and_then(|frame|
+            mask_cache_key:Some(self.resources.mask_revision),lut,roi:None,hsl_probe:false},self.range_pass().as_deref()).and_then(|frame|
                 crate::renderer::read_rgba8(&self.context.device,&self.context.queue,&frame.working_texture,self.width,self.height));
         if let Some(error)=pollster::block_on(scope.pop()) {return Err(error.to_string());}
         result
@@ -193,14 +222,14 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     pub fn render16_gpu_words(&self,parameters:AllAdjustments)->Result<Vec<u16>,String> {
         let input=self.input.as_ref().ok_or("No source frame")?;
         let frame=self.processor.render_frame16_gpu(input,RenderRequest {adjustments:parameters,mask_bitmaps:&self.resources.masks,
-            mask_cache_key:None,lut:self.resources.lut.clone(),roi:None,hsl_probe:false})?;
+            mask_cache_key:Some(self.resources.mask_revision),lut:self.resources.lut.clone(),roi:None,hsl_probe:false},self.range_pass().as_deref())?;
         crate::renderer::read_rgba16(&self.context.device,&self.context.queue,&frame.working_texture,self.width,self.height)
     }
     pub fn render_p010(&self,parameters:AllAdjustments,width:u32,height:u32)->Result<Vec<u8>,String> {
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let input=self.input.as_ref().ok_or("No source frame")?;
         let frame=self.processor.render_frame16_gpu(input,RenderRequest {adjustments:parameters,mask_bitmaps:&self.resources.masks,
-            mask_cache_key:None,lut:self.resources.lut.clone(),roi:None,hsl_probe:false})?;
+            mask_cache_key:Some(self.resources.mask_revision),lut:self.resources.lut.clone(),roi:None,hsl_probe:false},self.range_pass().as_deref())?;
         let mut delivery=self.delivery.lock().map_err(|e|e.to_string())?;
         if delivery.as_ref().is_none_or(|d|d.width!=width||d.height!=height) { *delivery=Some(crate::delivery::P010Delivery::new(&self.context,self.width,self.height,width,height)?); }
         let view=frame.working_texture.create_view(&Default::default());
@@ -215,7 +244,8 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         let input = self.input.as_ref().ok_or("No source frame uploaded")?;
         let scope = self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result = self.processor.render_frame16(input, RenderRequest { adjustments: parameters,
-            mask_bitmaps: &self.resources.masks, mask_cache_key: None, lut: self.resources.lut.clone(), roi: None, hsl_probe: false });
+            mask_bitmaps: &self.resources.masks, mask_cache_key: Some(self.resources.mask_revision), lut: self.resources.lut.clone(), roi: None, hsl_probe: false },
+            self.range_pass().as_deref());
         if let Some(error) = pollster::block_on(scope.pop()) { return Err(error.to_string()); }
         result
     }
@@ -281,10 +311,16 @@ pub unsafe extern "C" fn crs_rapidraw_render16(renderer: *const RapidRenderer, p
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_upload_bayer(renderer:*mut RapidRenderer,words:*const u16,length:usize,channels:*const i32,levels:*const f32,white:f32,a:*const f32,d65:*const f32,neutral:*const f32,white_balance:*mut f64)->i32 {
-    if renderer.is_null()||words.is_null()||channels.is_null()||levels.is_null()||a.is_null()||d65.is_null()||neutral.is_null()||white_balance.is_null() {return fail("Invalid MHC input buffer".into());}
+    if renderer.is_null()||words.is_null()||channels.is_null()||levels.is_null()||a.is_null()||d65.is_null()||neutral.is_null()||white_balance.is_null() {return fail("Invalid Bayer input buffer".into());}
     let result=unsafe{&mut *renderer}.upload_bayer(unsafe{std::slice::from_raw_parts(words,length)},unsafe{std::ptr::read_unaligned(channels.cast::<[i32;4]>())},unsafe{std::ptr::read_unaligned(levels.cast::<[f32;4]>())},white,
         unsafe{std::slice::from_raw_parts(a,9)},unsafe{std::slice::from_raw_parts(d65,9)},unsafe{std::slice::from_raw_parts(neutral,3)});
     match result {Ok(wb)=>{unsafe{*white_balance=wb.temperature;*white_balance.add(1)=wb.tint;}0},Err(error)=>fail(error)}
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_pick(renderer:*const RapidRenderer,x:u32,y:u32,rgb:*mut f32)->i32 {
+    if renderer.is_null()||rgb.is_null() {return fail("Invalid pick buffers".into());}
+    match unsafe{&*renderer}.pick(x,y) {Ok(value)=>{unsafe{std::ptr::copy_nonoverlapping(value.as_ptr(),rgb,3);}0},Err(error)=>fail(error)}
 }
 
 #[unsafe(no_mangle)]

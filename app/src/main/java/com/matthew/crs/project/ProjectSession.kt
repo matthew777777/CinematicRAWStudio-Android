@@ -29,12 +29,18 @@ class ProjectSession(private val context: Context, initial: SequenceProject) : A
         }.invokeOnCompletion { scope.cancel() }
         player.seek(0)
     }
+    private var gesture = false
+    private var gestureRecorded = false
+    /** One slider or mask drag is one undo step. */
+    fun beginGesture() { if (!gesture) { gesture = true; gestureRecorded = false } }
+    fun endGesture() { gesture = false; gestureRecorded = false }
     fun edit(transform: (SequenceProject) -> SequenceProject) {
         if (ExportQueue.running) { error = "Wait for the export queue or cancel its jobs before changing the project"; return }
         try {
             val next = transform(project).validated()
             if (next == project) return
-            undo.add(project); if (undo.size > 80) undo.removeAt(0); redo.clear()
+            if (!gesture || !gestureRecorded) { undo.add(project); if (undo.size > 80) undo.removeAt(0); gestureRecorded = gesture }
+            redo.clear()
             apply(next)
         } catch (failure: Exception) { error = failure.message ?: "Cannot apply this edit" }
     }

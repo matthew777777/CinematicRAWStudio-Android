@@ -6,6 +6,8 @@ import org.json.JSONObject
 
 enum class RapidSection(val title: String, val key: String) { Basic("Basic","basic"), Curves("Curves","curves"), Color("Color","color"), Details("Details","details"), Effects("Effects","effects"), Masks("Masks","masks") }
 enum class RapidOutput(val title: String) { Upstream("RapidRAW"), FilamentAgX("AgX · Filament"), Aces2("ACES 2.0") }
+/** Encoding a scene-referred LUT expects; order matches set_crs_lut_input. */
+enum class LutInput(val title: String) { VLog("V-Log"), SLog3("S-Log3 / S-Gamut3.Cine"), LogC3("LogC3 / AWG3") }
 enum class CurveChannel(val key: String) { Luma("luma"), Red("red"), Green("green"), Blue("blue") }
 enum class WheelRange(val key: String) { Shadows("shadows"), Midtones("midtones"), Highlights("highlights"), Global("global") }
 data class RapidPoint(val x: Double, val y: Double)
@@ -24,8 +26,8 @@ class RapidSchema(defaultsJson: String, schemaJson: String) {
         RapidSection.Masks -> listOf("masks")
         else -> schema.getJSONObject("sections").getJSONArray(section.key).let { a -> (0 until a.length()).map(a::getString) }
     }
-    fun defaults(output: RapidOutput = RapidOutput.FilamentAgX) = create(JSONObject(defaults.toString()),output)
-    internal fun create(values: JSONObject, output: RapidOutput): RapidRawGrade {
+    fun defaults(output: RapidOutput = RapidOutput.FilamentAgX) = create(JSONObject(defaults.toString()),output,LutInput.VLog)
+    internal fun create(values: JSONObject, output: RapidOutput, lutInput: LutInput): RapidRawGrade {
         require(values.keys().asSequence().toSet() == keys.toSet()) { "Parameter set differs from pinned RapidRAW schema" }
         fun finite(value: Any) { when(value) {
             is Number -> require(value.toDouble().isFinite()) { "Non-finite parameter" }
@@ -66,7 +68,7 @@ class RapidSchema(defaultsJson: String, schemaJson: String) {
             val wheel = values.getJSONObject("colorGrading").getJSONObject(range.key)
             require(wheel.getDouble("hue") in 0.0..360.0 && wheel.getDouble("saturation") in 0.0..100.0 && wheel.getDouble("luminance") in -100.0..100.0)
         }
-        return RapidRawGrade(this, values.toString(),output)
+        return RapidRawGrade(this, values.toString(),output,lutInput)
     }
     fun decode(serialized: String): RapidRawGrade {
         val o = JSONObject(serialized)
@@ -76,38 +78,43 @@ class RapidSchema(defaultsJson: String, schemaJson: String) {
         val parameters = o.getJSONObject("parameters")
         when {
             version == VERSION && commit == SOURCE_COMMIT -> Unit
-            version == 1 && commit == LEGACY_SOURCE_COMMIT ->
-                addedIn17.forEach { key ->
+            // Newer RapidRAW releases only add parameters; a missing one means it was off.
+            (version == 1 && commit == COMMIT_1_6) || (version == 2 && commit == COMMIT_1_7_0) ->
+                (addedIn17 + addedIn173).forEach { key ->
                     if (!parameters.has(key)) parameters.put(key, defaultValue(key))
                 }
             else -> throw IllegalArgumentException("Unsupported grade source version")
         }
-        return create(parameters, RapidOutput.valueOf(o.getString("output")))
+        return create(parameters, RapidOutput.valueOf(o.getString("output")),
+            LutInput.entries.firstOrNull { it.name == o.optString("lutInput") } ?: LutInput.VLog)
     }
     companion object {
-        const val VERSION = 2
-        const val SOURCE_COMMIT = "00379017cb14f3fc398e69fa14b33b60af07c588"
-        private const val LEGACY_SOURCE_COMMIT = "f1d71a69eef813432db214f77969f567c41ff1d7"
+        const val VERSION = 3
+        const val SOURCE_COMMIT = "b47d0f1746b083425a65eb2b234e0bdf65356bd5" // 1.7.3
+        private const val COMMIT_1_7_0 = "00379017cb14f3fc398e69fa14b33b60af07c588"
+        private const val COMMIT_1_6 = "f1d71a69eef813432db214f77969f567c41ff1d7"
         private val addedIn17 = listOf(
             "aiUpscaleDetail", "aiUpscaleEnabled", "motionBlurAmount", "motionBlurAngle",
             "motionBlurDepth", "motionBlurDepthEnabled", "motionBlurDepthMap",
             "motionBlurHighlights", "motionBlurLayer", "motionBlurType",
         )
+        private val addedIn173 = listOf("motionBlurFootage", "motionBlurShutter", "pixelateAmount", "shakeReductionEnabled", "video")
     }
 }
-class RapidRawGrade internal constructor(private val schema: RapidSchema, private val json: String, val output: RapidOutput) {
+class RapidRawGrade internal constructor(private val schema: RapidSchema, private val json: String, val output: RapidOutput, val lutInput: LutInput) {
     fun value(key: String): Any = copyJson(JSONObject(json).get(key))
     fun number(key: String) = (value(key) as Number).toDouble()
     fun at(path: String): Any { var node: Any = JSONObject(json); for(key in path.split('.')) node = (node as JSONObject).get(key); return copyJson(node) }
-    fun withValue(key: String,value: Any) = schema.create(JSONObject(json).put(key,copyJson(value)),output)
+    fun withValue(key: String,value: Any) = schema.create(JSONObject(json).put(key,copyJson(value)),output,lutInput)
     fun withPath(path: String,value: Any): RapidRawGrade {
         val root = JSONObject(json); val keys = path.split('.'); var node = root
         for(key in keys.dropLast(1)) node = node.getJSONObject(key)
-        node.put(keys.last(),copyJson(value)); return schema.create(root,output)
+        node.put(keys.last(),copyJson(value)); return schema.create(root,output,lutInput)
     }
     fun active(tool: String) = (value("activeTools") as JSONObject).optBoolean(tool,true)
     fun withActive(tool: String,enabled: Boolean) = withPath("activeTools.$tool",enabled)
-    fun withOutput(output: RapidOutput) = schema.create(JSONObject(json),output)
+    fun withOutput(output: RapidOutput) = schema.create(JSONObject(json),output,lutInput)
+    fun withLutInput(input: LutInput) = schema.create(JSONObject(json),output,input)
     fun withWheel(range: WheelRange,wheel: RapidWheel) = withPath("colorGrading.${range.key}",JSONObject().put("hue",wheel.hue).put("saturation",wheel.saturation).put("luminance",wheel.luminance))
     fun withCurve(channel: CurveChannel, points: List<RapidPoint>): RapidRawGrade {
         val data = JSONArray(points.map { JSONObject().put("x",it.x).put("y",it.y) })
@@ -120,10 +127,10 @@ class RapidRawGrade internal constructor(private val schema: RapidSchema, privat
         val curves = if(root.getString("curveMode") == "point") root.getJSONObject("pointCurves") else JSONObject().apply {
             CurveChannel.entries.forEach { channel -> put(channel.key,JSONArray(buildParametricPoints(root.getJSONObject("parametricCurve").getJSONObject(channel.key)).map { JSONObject().put("x",it.x).put("y",it.y) })) }
         }
-        root.put("curves",curves); return schema.create(root,output)
+        root.put("curves",curves); return schema.create(root,output,lutInput)
     }
     fun reset(section: RapidSection): RapidRawGrade { var next = this; schema.sectionKeys(section).forEach { next = next.withValue(it,schema.defaultValue(it)) }; return next.resolveCurves() }
-    fun encode(): String = JSONObject().put("engine","rapidraw").put("version",RapidSchema.VERSION).put("sourceCommit",RapidSchema.SOURCE_COMMIT).put("output",output.name).put("parameters",JSONObject(json)).toString()
+    fun encode(): String = JSONObject().put("engine","rapidraw").put("version",RapidSchema.VERSION).put("sourceCommit",RapidSchema.SOURCE_COMMIT).put("output",output.name).put("lutInput",lutInput.name).put("parameters",JSONObject(json)).toString()
 }
 data class RapidGradeSnapshot(val encoded: String = RapidDefaults.schema.defaults().encode()) {
     init { RapidDefaults.schema.decode(encoded) }

@@ -244,6 +244,30 @@ Java_com_matthew_crs_CrawClip_nativeInfo(JNIEnv* env, jclass, jlong h) {
     return env->NewStringUTF(buf);
 }
 
+// Embedded CRAW RGB preview as [width, height, ARGB...]; null when there is none.
+JNIEXPORT jintArray JNICALL
+Java_com_matthew_crs_CrawClip_nativePreview(JNIEnv* env, jclass, jlong h) {
+    auto* p = from(h);
+    if (!p) return nullptr;
+    try {
+        const craw::RgbImage image = p->clip.reader().thumbnailRgb();
+        if (image.width == 0) return nullptr;
+        const size_t pixels = size_t{image.width} * image.height;
+        std::vector<jint> out(pixels + 2);
+        out[0] = static_cast<jint>(image.width);
+        out[1] = static_cast<jint>(image.height);
+        for (size_t i = 0; i < pixels; ++i) {
+            const uint8_t* s = image.rgb.data() + 3 * i;
+            out[i + 2] = static_cast<jint>(0xFF000000u | uint32_t{s[0]} << 16 | uint32_t{s[1]} << 8 | s[2]);
+        }
+        const auto array = env->NewIntArray(static_cast<jsize>(out.size()));
+        if (array) env->SetIntArrayRegion(array, 0, static_cast<jsize>(out.size()), out.data());
+        return array;
+    } catch (const std::exception&) {
+        return nullptr;  // damaged: the gallery develops a frame instead
+    }
+}
+
 // Decodes Bayer frame `index` straight into `blob` (a BLOB AHardwareBuffer
 // of width * height uint16 samples, the RawLens GPU input) and returns the
 // frame parameters the GPU grade needs:

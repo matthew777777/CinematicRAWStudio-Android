@@ -1,40 +1,96 @@
 #!/usr/bin/env python3
-"""Extract pinned geometric/brush rasterization, excluding all AI and image-dependent masks."""
-from pathlib import Path
-import argparse,hashlib,json
-ROOT=Path(__file__).resolve().parents[1];REF=ROOT/'third_party/rapidraw-1.7-reference/src-tauri/src';OUT=ROOT/'app/src/main/rust/rapidraw-core/src/generated'
-p=argparse.ArgumentParser();p.add_argument('--check',action='store_true');args=p.parse_args()
-s=(REF/'masks/generation.rs').read_text()
-shapes=(REF/'masks/shapes.rs').read_text()
-morphology=(REF/'masks/morphology.rs').read_text()
-a=morphology.index('pub fn for_each_mask_row')
-e=s.index('pub fn generate_mask_bitmap')
-f=s.index('#[tauri::command(async)]',e)
-text='''// Generated RapidRAW 1.7 rasterization; AGPL-3.0-or-later.
-use crate::mask_generation::{MaskDefinition,SubMask,SubMaskMode};
-use image::{DynamicImage, Luma};
-'''+shapes[shapes.index('use image::GrayImage;'):]+morphology[a:]+'''
+"""Extract RapidRAW's shape rasterizers and GPU colour/luminance range masks.
+
+AI masks, the CPU range path and geometry re-anchoring are not used on Android:
+the video range path evaluates each frame on the GPU instead.
+"""
+import argparse
+
+from rapidraw_port import NOTICE, drop, read, remap, replace, section, untested, verify, write
+
+DISPATCH = '''
+#[derive(Clone, Copy, Default)]
+pub struct MaskContent;
+
 fn generate_all_bitmap(width: u32, height: u32) -> GrayImage {
     GrayImage::from_pixel(width, height, Luma([255]))
 }
-// Dispatch adapter: the Android basic toolset exposes geometric/brush masks only.
-fn generate_sub_mask_bitmap(sub_mask:&SubMask,width:u32,height:u32,scale:f32,crop_offset:(f32,f32),_warped_image:Option<&DynamicImage>)->Option<GrayImage> {
-    if !sub_mask.visible {return None;}
-    match sub_mask.mask_type.as_str() {
-        "radial"=>Some(generate_radial_bitmap(&sub_mask.parameters,width,height,scale,crop_offset)),
-        "linear"=>Some(generate_linear_bitmap(&sub_mask.parameters,width,height,scale,crop_offset)),
-        "brush"=>Some(generate_brush_bitmap(&sub_mask.parameters,width,height,scale,crop_offset)),
-        "flow"=>Some(generate_flow_bitmap(&sub_mask.parameters,width,height,scale,crop_offset)),
-        "all"=>Some(generate_all_bitmap(width,height)),
-        _=>None,
+
+/// Sub-mask types this build can draw. `color` and `luminance` go through `range_masks`.
+pub const SHAPES: [&str; 7] = ["radial", "linear", "rectangle", "pen", "brush", "flow", "all"];
+pub const RANGES: [&str; 2] = ["color", "luminance"];
+
+pub fn generate_sub_mask_bitmap(
+    sub_mask: &SubMask,
+    width: u32,
+    height: u32,
+    scale: f32,
+    crop_offset: (f32, f32),
+    _content: MaskContent,
+) -> Option<GrayImage> {
+    if !sub_mask.visible {
+        return None;
     }
+    let draw = match sub_mask.mask_type.as_str() {
+        "radial" => generate_radial_bitmap,
+        "linear" => generate_linear_bitmap,
+        "rectangle" => generate_rectangle_bitmap,
+        "pen" => generate_pen_bitmap,
+        "brush" => generate_brush_bitmap,
+        "flow" => generate_flow_bitmap,
+        "all" => return Some(generate_all_bitmap(width, height)),
+        _ => return None,
+    };
+    Some(draw(&sub_mask.parameters, width, height, scale, crop_offset))
 }
-'''+s[e:f]
-path=OUT/'mask_raster.rs'
-if args.check:assert path.read_text()==text
-else:path.write_text(text)
-manifest=dict(commit='00379017cb14f3fc398e69fa14b33b60af07c588',sha256=hashlib.sha256(s.encode()).hexdigest(),upstream=['masks/generation.rs','masks/shapes.rs','masks/morphology.rs'],adapter='Geometric/brush dispatch only; no AI methods')
-path=OUT/'mask-raster-source.json'
-if args.check:assert json.loads(path.read_text())==manifest
-else:path.write_text(json.dumps(manifest,indent=2)+'\n')
-print('Verified' if args.check else 'Generated','basic mask rasterization')
+
+'''
+
+
+def module(name, text):
+    return f"pub mod {name} {{\n{text.strip()}\n}}\n\n"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    verify()
+    generation = read("masks/generation.rs")
+    definitions = section(generation, "#[derive(serde::Serialize", "#[derive(Clone, Copy, Default)]\npub struct MaskContent")
+    definitions = ("use serde_json::Value;\n"
+                   "pub use crate::mask_raster::{MaskContent, generate_mask_bitmap, generate_sub_mask_bitmap};\n\n"
+                   + definitions)
+    parametric = section(read("masks/parametric.rs"), "use crate::masks::morphology", "pub fn generate_color_bitmap")
+    parametric = drop(parametric, "fn reference_pixel(")
+    for line in ("use crate::masks::morphology::{apply_grow_and_feather, for_each_mask_row};\n",
+                 "use crate::masks::source::MaskSource;\n", "use image::GrayImage;\n", "use std::f32::consts::PI;\n"):
+        parametric = replace(parametric, line, "")
+    raster = ("use crate::mask_generation::{MaskDefinition, SubMask, SubMaskMode};\n"
+              "use image::{GrayImage, Luma};\nuse rayon::prelude::*;\n"
+              "use shapes::{generate_brush_bitmap, generate_flow_bitmap, generate_linear_bitmap, "
+              "generate_pen_bitmap, generate_radial_bitmap, generate_rectangle_bitmap};\n"
+              + DISPATCH
+              + section(generation, "pub fn generate_mask_bitmap", "#[derive(serde::Deserialize)]\npub struct MaskFrame")
+              + module("morphology", remap(untested(read("masks/morphology.rs"))))
+              + module("shapes", remap(untested(read("masks/shapes.rs"))))
+              + module("parametric", remap(parametric)))
+    # CRAW sources are scene-linear; upstream samples display-encoded video. Apply
+    # RapidRAW's own default raw tone first so tolerances keep their meaning.
+    shader = replace(read("shaders/range_mask.wgsl"),
+                     "    let linear = srgb_to_linear(max(working, vec3<f32>(0.0)));\n",
+                     "    let encoded = pow(linear_to_srgb(working), vec3<f32>(1.0 / 1.1));\n"
+                     "    let contrast = encoded * encoded * (3.0 - 2.0 * encoded);\n"
+                     "    let linear = srgb_to_linear(mix(encoded, contrast, 0.75));\n")
+    files = {
+        "mask_generation.rs": NOTICE.format(source="masks/generation.rs") + definitions,
+        "mask_raster.rs": NOTICE.format(source="masks/generation.rs, shapes.rs, morphology.rs, parametric.rs") + raster,
+        "range_masks.rs": NOTICE.format(source="video/engine/range_masks.rs")
+            + remap(untested(read("video/engine/range_masks.rs"))),
+        "shaders/range_mask.wgsl": shader,
+    }
+    write(files, args.check)
+
+
+if __name__ == "__main__":
+    main()

@@ -8,7 +8,7 @@ import kotlinx.coroutines.ensureActive
 /** Whole-file lossless verification is required, including all opaque container chunks. */
 data class CompactResult(val uri: String,val name: String,val frames: Long,val compactFrames: Long,
     val retainedFrames: Long,val chunks: Long,val sourceBytes: Long,val outputBytes: Long,val sourceCodec: Int) {
-    init {require(uri.isNotBlank() && name.isNotBlank() && frames>0 && compactFrames in 0..frames && retainedFrames in 0..frames && chunks>=frames && sourceBytes>0 && outputBytes>0 && sourceCodec in 1..4)}
+    init {require(uri.isNotBlank() && name.isNotBlank() && frames>0 && compactFrames in 0..frames && retainedFrames in 0..frames && chunks>=frames && sourceBytes>0 && outputBytes>0 && sourceCodec in 1..6)}
     fun encode(): JSONObject=JSONObject().put("version",1).put("uri",uri).put("name",name).put("frames",frames)
         .put("compactFrames",compactFrames).put("retainedFrames",retainedFrames).put("chunks",chunks)
         .put("sourceBytes",sourceBytes).put("outputBytes",outputBytes).put("sourceCodec",sourceCodec)

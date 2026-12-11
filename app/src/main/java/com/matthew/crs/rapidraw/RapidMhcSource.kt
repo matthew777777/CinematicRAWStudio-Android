@@ -6,7 +6,7 @@ import android.net.Uri
 import com.matthew.crs.CrawClip
 import java.io.Closeable
 
-/** CRAW decoding and exact RawLens coherent MHC, followed by RapidRAW's camera calibration. */
+/** CRAW decoding and DualGreen demosaic, followed by RapidRAW's camera calibration. */
 class RapidMhcSource private constructor(private val clip: CrawClip,private val proxy: Boolean,
     private val blob: HardwareBuffer?,private val camera: HardwareBuffer?, private val frameWidth: Int, private val frameHeight: Int,private val ownsClip: Boolean): Closeable {
     val info get()=clip.info
@@ -26,7 +26,7 @@ class RapidMhcSource private constructor(private val clip: CrawClip,private val 
             compute.uploadCameraFrame(camera,a,d65,neutral)
         } else {
             val frame=clip.decodeToBlob(index,blob!!,proxy) ?: error("Cannot decode frame ${index+1}")
-            require(frame.width==width && frame.height==height) { "Decoded Bayer dimensions differ from MHC input" }
+            require(frame.width==width && frame.height==height) { "Decoded Bayer dimensions differ from the source" }
             val channels=when(frame.cfa) {
                 0 -> intArrayOf(0,1,2,3)
                 1 -> intArrayOf(1,0,3,2)
