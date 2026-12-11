@@ -1,4 +1,7 @@
-# Legacy RCD history removal — 2026-11-10
+This is an audit record of the 2026-11-10 cleanup that removed the retired RCD renderer from advertised repository history and current source. It is intentionally historical: it explains what was removed and how the cleanup was checked. It is not a guide to restoring or using the old renderer.
+
+For current architecture and verification, see [RapidRAW engine](rapidraw-engine.md).
+
 
 The active source had already replaced the old renderer with coherent MHC and
 RapidRAW in the local replacement commit. This cleanup removes the retired
