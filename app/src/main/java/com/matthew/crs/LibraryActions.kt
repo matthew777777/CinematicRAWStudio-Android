@@ -26,8 +26,9 @@ import kotlinx.coroutines.withContext
 /** A one-take project at the take's own size and rate, graded with [grade] (Library and editor export). */
 fun singleTakeProject(context: Context, uri: Uri, grade: RapidGradeSnapshot): SequenceProject {
     val asset = ProjectMedia.importRaw(context, uri)
+    val (pw, ph) = projectSizeFor(asset.width, asset.height)
     val project = SequenceProject(name = asset.name.removeSuffix(".craw"), rate = FrameRate.fromFps(asset.fps),
-        width = asset.width and 1.inv(), height = asset.height and 1.inv()).append(asset)
+        width = pw, height = ph).append(asset)
     return project.copy(clips = project.clips.map { c ->
         if (project.track(c.trackId).kind == TrackKind.VIDEO) c.copy(grade = grade) else c
     }).validated()
