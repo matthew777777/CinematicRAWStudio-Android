@@ -13,8 +13,8 @@ android {
         applicationId = providers.gradleProperty("crsApplicationId").orElse("com.matthew.crs").get()
         minSdk = 30
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         testInstrumentationRunner = "com.matthew.crs.ProjectInstrumentation"
         // As RawLens: 64- and 32-bit ARM, so every device that runs RawLens runs this app.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
