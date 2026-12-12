@@ -48,9 +48,9 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
             var blob: HardwareBuffer?=null; var camera: HardwareBuffer?=null
             try {
                 // Proxy binning span: smallest same-colour block keeping the
-                // long edge at most ~1600px (the monitor never shows more
-                // than 1280), so grading runs on far fewer pixels. 0 = full.
-                val span=if(!proxy) 0 else listOf(4,6,8,10,12,16).firstOrNull { maxOf(clip.info.width,clip.info.height)/it*2<=1600 } ?: 16
+                // long edge at most 1280px (the monitor cap), so grading runs
+                // on far fewer pixels. 0 = full size.
+                val span=if(!proxy) 0 else listOf(4,6,8,10,12,16).firstOrNull { maxOf(clip.info.width,clip.info.height)/it*2<=1280 } ?: 16
                 val width=if(span==0) clip.info.width and -2 else clip.info.width/span*2
                 val height=if(span==0) clip.info.height and -2 else clip.info.height/span*2
                 require(width>0 && height>0)
