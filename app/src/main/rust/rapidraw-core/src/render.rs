@@ -18,6 +18,15 @@ pub struct GpuContext {
     pub camera_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
+/// wgpu error scopes are a single device-wide stack: pushes/pops from
+/// concurrent sessions on the shared device must never interleave, or
+/// wgpu aborts the process on a mismatched pop. Every scoped region
+/// (ours and the generated encoder's nested pair) takes this lock.
+static ERROR_SCOPES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn error_scope_lock() -> std::sync::MutexGuard<'static, ()> {
+    ERROR_SCOPES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// One device per process: creating an adapter/device and translating +
 /// compiling every shader on each session made the first frame of every
 /// editor open take seconds. Sessions share the context (and its lazily
@@ -82,6 +91,7 @@ impl RapidRenderer {
             return Err("Source dimensions exceed GPU limits".into());
         }
         let adapter_name=context.adapter_name.clone();
+        let _error_scopes=error_scope_lock();
         let scope=context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let processor=GpuProcessor::new(context.clone(),width,height)?;
         if let Some(error)=pollster::block_on(scope.pop()) {return Err(error.to_string());}
@@ -127,6 +137,7 @@ impl RapidRenderer {
         self.calibrate_camera(Some(words),matrix_a,matrix_d65,neutral)
     }
     pub fn upload_bayer(&mut self, words:&[u16],channels:[i32;4],levels:[f32;4],white:f32,matrix_a:&[f32],matrix_d65:&[f32],neutral:&[f32]) -> Result<crate::white_balance::WhiteBalance,String> {
+        let _error_scopes=error_scope_lock();
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         if self.demosaic.is_none() { self.demosaic=Some(crate::dualgreen::DualGreenPipeline::new(&self.context,self.width,self.height)?); }
         if self.camera_source.is_none() {
@@ -227,6 +238,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
             if lut.size<2||lut.data.len()!=expected||lut.data.iter().any(|v|!v.is_finite()){return Err("Invalid LUT resource".into());}
         }
         let input=self.input.as_ref().ok_or("No source frame uploaded")?;
+        let _error_scopes=error_scope_lock();
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result=self.processor.render_frame_gpu(input,RenderRequest{adjustments:parameters,mask_bitmaps:masks,
             mask_cache_key:Some(self.resources.mask_revision),lut,roi:None,hsl_probe:false},self.range_pass().as_deref()).and_then(|frame|
@@ -236,12 +248,16 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     }
     pub fn render_configured8(&self,parameters:AllAdjustments)->Result<Vec<u8>,String> { self.render8(parameters,&self.resources.masks,self.resources.lut.clone()) }
     pub fn render16_gpu_words(&self,parameters:AllAdjustments)->Result<Vec<u16>,String> {
+        // No outer scope of its own, but the generated encoder pushes scopes
+        // internally; keep those off other threads' scope stacks.
+        let _error_scopes=error_scope_lock();
         let input=self.input.as_ref().ok_or("No source frame")?;
         let frame=self.processor.render_frame16_gpu(input,RenderRequest {adjustments:parameters,mask_bitmaps:&self.resources.masks,
             mask_cache_key:Some(self.resources.mask_revision),lut:self.resources.lut.clone(),roi:None,hsl_probe:false},self.range_pass().as_deref())?;
         crate::renderer::read_rgba16(&self.context.device,&self.context.queue,&frame.working_texture,self.width,self.height)
     }
     pub fn render_p010(&self,parameters:AllAdjustments,width:u32,height:u32)->Result<Vec<u8>,String> {
+        let _error_scopes=error_scope_lock();
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let input=self.input.as_ref().ok_or("No source frame")?;
         let frame=self.processor.render_frame16_gpu(input,RenderRequest {adjustments:parameters,mask_bitmaps:&self.resources.masks,
@@ -258,6 +274,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
             return Err("Export resource bindings are missing".into());
         }
         let input = self.input.as_ref().ok_or("No source frame uploaded")?;
+        let _error_scopes=error_scope_lock();
         let scope = self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result = self.processor.render_frame16(input, RenderRequest { adjustments: parameters,
             mask_bitmaps: &self.resources.masks, mask_cache_key: Some(self.resources.mask_revision), lut: self.resources.lut.clone(), roi: None, hsl_probe: false },
