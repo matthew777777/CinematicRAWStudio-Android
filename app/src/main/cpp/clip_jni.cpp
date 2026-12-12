@@ -45,7 +45,7 @@ Handle* from(jlong h) { return reinterpret_cast<Handle*>(h); }
 // phase (bin=1: output (x, y) averages the four samples of its colour in the
 // 4x4 source block; bin=2: sixteen samples in 8x8 for very large sources),
 // lens shading applied at the block. Paused frames use the full-resolution path.
-void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsigned threads, unsigned bin);
+void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsigned threads, unsigned span);
 
 void applyShading(const craw::tools::RawFrame& raw, uint16_t* dst, unsigned threads) {
     const uint32_t W = raw.width, H = raw.height;
@@ -95,9 +95,9 @@ void applyShading(const craw::tools::RawFrame& raw, uint16_t* dst, unsigned thre
     for (auto& th : pool) th.join();
 }
 
-void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsigned threads, unsigned bin) {
-    // bin=1: half size (4x4 blocks), bin=2: quarter size (8x8 blocks), same CFA phase.
-    const uint32_t S = 4 * bin;
+void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsigned threads, unsigned span) {
+    // span=4: half size, span=8: quarter size (any even span works), same CFA phase.
+    const uint32_t S = span;
     const uint32_t W = raw.width, H = raw.height, OW = W / S * 2, OH = H / S * 2;
     const int cols = raw.shadingColumns, rows = raw.shadingRows;
     static const int kColour[4][4] = {{0, 1, 1, 2}, {1, 0, 2, 1}, {1, 2, 0, 1}, {2, 1, 1, 0}};
@@ -282,7 +282,7 @@ Java_com_matthew_crs_CrawClip_nativePreview(JNIEnv* env, jclass, jlong h) {
 //    shadeCols, shadeRows, gains (R, Gr, Gb, B per point)...]
 // Null for RGB (binned) frames or on error.
 JNIEXPORT jfloatArray JNICALL
-Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, jint index, jobject blob, jint binning,
+Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, jint index, jobject blob, jint spanParam,
                                                  jint threadCount) {
     auto* p = from(h);
     if (!p || p->clip.isRgb() || index < 0 || static_cast<size_t>(index) >= p->clip.frameCount()) return nullptr;
@@ -302,11 +302,11 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
         auto raw = p->clip.frameRaw(static_cast<size_t>(index), threads);
         const auto decodedAt = std::chrono::steady_clock::now();
         const auto c1 = std::chrono::steady_clock::now();
-        // binning 1 = half size, 2 = quarter size; the blob only needs the
+        // span 4 = half size, 8 = quarter size; the blob only needs the
         // binned output, not the full decoded frame.
-        const unsigned bin = binning > 0 ? static_cast<unsigned>(binning) : 0;
-        const uint32_t ow = bin ? raw.width / (4 * bin) * 2 : raw.width;
-        const uint32_t oh = bin ? raw.height / (4 * bin) * 2 : raw.height;
+        const unsigned span = spanParam > 0 ? static_cast<unsigned>(spanParam) : 0;
+        const uint32_t ow = span ? raw.width / span * 2 : raw.width;
+        const uint32_t oh = span ? raw.height / span * 2 : raw.height;
         const size_t bytes = size_t{ow} * oh * 2;
         AHardwareBuffer_Desc d{};
         AHardwareBuffer_describe(hb, &d);
@@ -315,8 +315,8 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
         if (AHardwareBuffer_lock(hb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &dst) != 0) return nullptr;
         const bool shaded = raw.shadingColumns > 0 && raw.shadingRows > 0 &&
             raw.shadingGains.size() == size_t{raw.shadingColumns} * raw.shadingRows * 4;
-        if (bin) {
-            binHalf(raw, shaded, static_cast<uint16_t*>(dst), threads, bin);
+        if (span) {
+            binHalf(raw, shaded, static_cast<uint16_t*>(dst), threads, span);
         } else if (shaded) {
             applyShading(raw, static_cast<uint16_t*>(dst), threads);
         } else {
