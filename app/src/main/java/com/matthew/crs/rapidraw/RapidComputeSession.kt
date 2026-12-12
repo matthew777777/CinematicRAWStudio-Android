@@ -75,17 +75,30 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
     companion object {
         init { System.loadLibrary("rapidrawhost") }
         @Volatile private var warmed = false
-        /** Compiles the shared device's pipelines once in the background (app
-         *  start), so the first editor frame does not stall on shader
-         *  compilation. Failures are ignored: a later real render surfaces them. */
-        fun warmUp() {
-            synchronized(this) { if (warmed) return; warmed = true }
-            runCatching {
+        /** Compiles the shared device's pipelines once at app startup, so the
+         *  first editor frame does not stall on shader compilation. [onProgress]
+         *  reports staged completion (0..1) for the startup screen; failures
+         *  are ignored here — a later real render surfaces them. */
+        fun warmUp(onProgress: (Float) -> Unit = {}) {
+            synchronized(this) {
+                if (warmed) {
+                    onProgress(1f)
+                    return
+                }
+                warmed = true
+            }
+            try {
+                onProgress(0.1f)
                 RapidComputeSession(64, 64).use { compute ->
+                    onProgress(0.5f)
                     compute.uploadLinearFrame(chart(64, 64), true)
+                    onProgress(0.65f)
                     compute.render(RapidDefaults.schema.defaults(), RapidSourceMetadata(true, 6504.0, 0.0)).recycle()
                 }
+            } catch (failure: Throwable) {
+                android.util.Log.w("RapidComputeSession", "GPU warmup failed", failure)
             }
+            onProgress(1f)
         }
         fun chart(width: Int,height: Int): ByteBuffer = ByteBuffer.allocateDirect(width*height*8).order(ByteOrder.LITTLE_ENDIAN).apply {
             for(y in 0 until height) for(x in 0 until width) {
