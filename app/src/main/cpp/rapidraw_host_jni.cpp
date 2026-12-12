@@ -77,12 +77,22 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRender(JNIEnv* env,jclas
     if(capacity<0 || AndroidBitmap_getInfo(env,bitmap,&info)!=ANDROID_BITMAP_RESULT_SUCCESS || info.format!=ANDROID_BITMAP_FORMAT_RGBA_8888) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Expected RGBA8888 bitmap and direct parameter buffer");return;
     }
-    std::vector<uint8_t> output(size_t(info.width)*info.height*4);
-    if(crs_rapidraw_render8(reinterpret_cast<void*>(handle),bytes,static_cast<size_t>(capacity),output.data(),output.size())!=0){renderError(env);return;}
     void* pixels=nullptr;
     if(AndroidBitmap_lockPixels(env,bitmap,&pixels)!=ANDROID_BITMAP_RESULT_SUCCESS){
         env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),"Cannot access output bitmap");return;
     }
+    // Packed rows (the usual CPU bitmap layout): render straight into the
+    // bitmap instead of allocating a frame-sized copy first.
+    if(info.stride==size_t(info.width)*4){
+        const int code=crs_rapidraw_render8(reinterpret_cast<void*>(handle),bytes,static_cast<size_t>(capacity),
+            static_cast<uint8_t*>(pixels),size_t(info.stride)*info.height);
+        AndroidBitmap_unlockPixels(env,bitmap);
+        if(code!=0){renderError(env);return;}
+        return;
+    }
+    std::vector<uint8_t> output(size_t(info.width)*info.height*4);
+    const int code=crs_rapidraw_render8(reinterpret_cast<void*>(handle),bytes,static_cast<size_t>(capacity),output.data(),output.size());
+    if(code!=0){AndroidBitmap_unlockPixels(env,bitmap);renderError(env);return;}
     for(uint32_t y=0;y<info.height;++y) std::memcpy(static_cast<uint8_t*>(pixels)+size_t(y)*info.stride,output.data()+size_t(y)*info.width*4,size_t(info.width)*4);
     AndroidBitmap_unlockPixels(env,bitmap);
 }

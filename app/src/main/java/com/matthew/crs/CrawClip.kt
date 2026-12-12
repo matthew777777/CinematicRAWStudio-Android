@@ -78,9 +78,10 @@ class CrawClip private constructor(private var handle: Long, private val context
      * Decodes Bayer frame [index] into [blob] (RawLens GPU input) and returns
      * [FrameParams]; null for RGB (binned) takes or on error.
      */
-    /** [binning] 0 = full size, 1 = half size, 2 = quarter size (same CFA phase). */
-    fun decodeToBlob(index: Int, blob: android.hardware.HardwareBuffer, binning: Int = 0, threads: Int = 0): FrameParams? =
-        if (handle == 0L) null else nativeDecodeToBlob(handle, index, blob, binning, threads)?.let { values ->
+    /** [span] 0 = full size, else same-colour binning over span×span blocks
+     *  (4 = half size, 8 = quarter size), preserving CFA phase. */
+    fun decodeToBlob(index: Int, blob: android.hardware.HardwareBuffer, span: Int = 0, threads: Int = 0): FrameParams? =
+        if (handle == 0L) null else nativeDecodeToBlob(handle, index, blob, span, threads)?.let { values ->
             if (PipelineTiming.enabled && values.size >= 16) {
                 PipelineTiming.record("decode.native", (values[13] * 1e6).toLong())
                 PipelineTiming.record("raw_tools.native", (values[14] * 1e6).toLong())
@@ -144,7 +145,7 @@ class CrawClip private constructor(private var handle: Long, private val context
         @JvmStatic private external fun nativeClose(handle: Long)
         @JvmStatic private external fun nativeInfo(handle: Long): String?
         @JvmStatic private external fun nativePreview(handle: Long): IntArray?
-        @JvmStatic private external fun nativeDecodeToBlob(handle: Long, index: Int, blob: android.hardware.HardwareBuffer, binning: Int, threads: Int): FloatArray?
+        @JvmStatic private external fun nativeDecodeToBlob(handle: Long, index: Int, blob: android.hardware.HardwareBuffer, span: Int, threads: Int): FloatArray?
         @JvmStatic private external fun nativeDecodeRgb(handle: Long, index: Int, camera: android.hardware.HardwareBuffer): FloatArray?
         @JvmStatic private external fun nativeCamMatrices(handle: Long): DoubleArray?
         @JvmStatic private external fun nativeWriteDng(handle: Long, index: Int, fd: Int): Int

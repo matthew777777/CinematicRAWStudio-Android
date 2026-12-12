@@ -135,7 +135,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     data class View(val overlayMask: String? = null, val original: Boolean = false)
     private fun viewGrade(clip: SequenceClip, view: View) =
         if (view.original) com.matthew.crs.rapidraw.RapidDefaults.schema.defaults(clip.grade.grade().output) else clip.grade.grade()
-    fun render(project: SequenceProject, frame: Long, view: View = View()): Bitmap {
+    fun render(project: SequenceProject, frame: Long, view: View = View(), cacheable: Boolean = true): Bitmap {
         val monitorScale = if (proxy) minOf(1.0, 1280.0 / maxOf(project.width, project.height)) else 1.0
         val monitorWidth = (project.width * monitorScale).toInt().coerceAtLeast(2)
         val monitorHeight = (project.height * monitorScale).toInt().coerceAtLeast(2)
@@ -153,7 +153,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             prepare(sample)
             viewGrade(sample.clip, view).let { grade ->
                 compute!!.render(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) })
-            }.also { cacheFrame(key, it, metadata!!) }
+            }.also { if (cacheable) cacheFrame(key, it, metadata!!) }
         }
         try {
             val scale = minOf(out.width.toFloat() / bitmap.width, out.height.toFloat() / bitmap.height)

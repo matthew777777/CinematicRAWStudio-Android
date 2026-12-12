@@ -6,12 +6,40 @@ import android.graphics.Bitmap
 import android.media.*
 import androidx.compose.runtime.*
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** One serial owner for RAW/GPU resources; video follows the mixed audio output clock. */
 class SequencePlayer(private val context: Context, initial: SequenceProject) : AutoCloseable {
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "SequenceVideo") }
     private val generation = AtomicLong()
+    // Coalescing mailbox for seek/play tasks: while one preview renders, newer
+    // seeks replace the pending one instead of queueing a stale render each.
+    private val pendingPreview = AtomicReference<Runnable?>(null)
+    private val previewDraining = AtomicBoolean(false)
+    private fun schedulePreview(task: Runnable) {
+        pendingPreview.set(task)
+        if (previewDraining.compareAndSet(false, true)) {
+            try { executor.execute { drainPreviews() } }
+            catch (rejected: RejectedExecutionException) { previewDraining.set(false) }
+        }
+    }
+    private fun drainPreviews() {
+        try {
+            while (true) {
+                val next = pendingPreview.getAndSet(null) ?: break
+                try { next.run() } catch (failure: Throwable) { android.util.Log.w("SequencePlayer", "Preview task failed", failure) }
+            }
+        } finally {
+            previewDraining.set(false)
+            if (pendingPreview.get() != null && previewDraining.compareAndSet(false, true)) {
+                try { executor.execute { drainPreviews() } }
+                catch (rejected: RejectedExecutionException) { previewDraining.set(false) }
+            }
+        }
+    }
     private val renderer = ProjectFrameRenderer(context, proxy = true)
     @Volatile private var current = initial
     @Volatile private var sound: SequenceSound? = null
@@ -59,8 +87,8 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
         val target = requested.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
         index = target; busy = true; error = null
         val token = generation.incrementAndGet()
-        executor.execute {
-            if (generation.get() != token || closed) return@execute
+        schedulePreview {
+            if (generation.get() != token || closed) return@schedulePreview
             try {
                 val rendered = renderer.render(project, target, shown)
                 if (generation.get() == token) { frame = rendered; asShotKelvin = renderer.asShotKelvin }
@@ -75,8 +103,8 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
         val start = if (index >= project.frameCount - 1) 0L else index
         val token = generation.incrementAndGet()
         playing = true; error = null
-        executor.execute {
-            if (generation.get() != token || closed) return@execute
+        schedulePreview {
+            if (generation.get() != token || closed) return@schedulePreview
             val audio = SequenceSound(context, project, project.rate.time(start)); sound = audio
             try {
                 audio.start()
@@ -87,7 +115,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                     if (time >= project.durationUs) break
                     val due = project.rate.frame(time).coerceAtMost(project.frameCount - 1)
                     if (due != last) {
-                        val rendered = renderer.render(project, due, shown)
+                        val rendered = renderer.render(project, due, shown, cacheable = false)
                         if (generation.get() != token) break
                         frame = rendered; index = due; last = due; busy = false
                         asShotKelvin = renderer.asShotKelvin
