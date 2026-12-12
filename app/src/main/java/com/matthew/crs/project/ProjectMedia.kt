@@ -144,8 +144,9 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             outputs = Array(2) { Bitmap.createBitmap(monitorWidth, monitorHeight, Bitmap.Config.ARGB_8888) }
         }
         val out = outputs[next]; next = 1 - next
-        val canvas = Canvas(out); canvas.drawColor(Color.BLACK)
-        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return publish(out)
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: run {
+            Canvas(out).drawColor(Color.BLACK); return publish(out)
+        }
         check(sample.clip.legacyGrade == null) { "Reset this clip's legacy grade before rendering" }
         val key = "${sample.asset.uri}:${sample.sourceFrame}:${gradeHash(sample.clip.grade.encoded)}:$view"
         val cached = if (proxy) cache[key] else null
@@ -155,6 +156,14 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
                 compute!!.render(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) })
             }.also { if (cacheable) cacheFrame(key, it, metadata!!) }
         }
+        // Fresh playback frames that already fit the monitor publish directly:
+        // no Canvas scale and no extra copy. Ownership passes to Compose;
+        // like publish() copies, these must never be recycled here.
+        if (cached == null && !cacheable && bitmap.width <= out.width && bitmap.height <= out.height &&
+            kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - out.width.toFloat() / out.height) <= 0.02f * (out.width.toFloat() / out.height)) {
+            return bitmap
+        }
+        val canvas = Canvas(out); canvas.drawColor(Color.BLACK)
         try {
             val scale = minOf(out.width.toFloat() / bitmap.width, out.height.toFloat() / bitmap.height)
             val width = bitmap.width * scale; val height = bitmap.height * scale
