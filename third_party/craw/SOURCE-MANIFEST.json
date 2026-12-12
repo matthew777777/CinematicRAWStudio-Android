@@ -1,7 +1,7 @@
 {
   "commits": {
-    "encoder": "8eb6c003d6456da8b8edc0d131e1b31d89ff959d",
-    "decoder + tools/common": "76b5a10b9b7ddecc31da1b3e096e4cd845109f51"
+    "encoder": "942a95cef7ad7e9a2a10a55b2b95ca3ed9c0cbfc",
+    "decoder + tools/common": "39028cca72762143c9128436c85c661109facf3a"
   },
   "sha256": {
     "encoder/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -14,9 +14,9 @@
     "encoder/src/Crc32c.h": "58e717808d586c93376e3ae542b742841bfa44461f4a5f5534252113dd271fc4",
     "encoder/src/Dense.cpp": "b6e1fc414caefeeeb6e968bdf3b314a285366f87cca9fb5635beeb9946079aff",
     "encoder/src/Dense.h": "7d8f9698c719140e5d2ab3cf5aa9b33c5d20589d76b08942a2d140dbdd7ba0b1",
-    "encoder/src/Encoder.cpp": "50dedc6b4e31e628676138af6ce38db787beaf3f0144d3354c37d35a262e2dbd",
+    "encoder/src/Encoder.cpp": "007f363c1bec2f20b72fa952294a781779098c90bf3921b59fc53a153e1abad4",
     "encoder/src/Noise.cpp": "f4388f34babe84b1d84e2e49fd7fab8257ca3776c37f5593f29bfa1389bce0cb",
-    "encoder/src/NoiseLive.h": "5b78c327338a5d6776c952b6f572ab5381c211195e855656667b0ab6eedee33c",
+    "encoder/src/NoiseLive.h": "4883b5a1f50019e4e5ba6c9fe547d86014de955e2ad0b094ee08506214e711d4",
     "encoder/src/Writer.cpp": "3bbff75176b271da1091a1379e1e3e177ec80ff7cc2d4d9c322d8b1942b4b01f",
     "decoder/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "decoder/NOTICE": "a586b676185031b05ce7e9680f9472c7b4b64ee36bf1411ea4625738ea6a43c2",
@@ -24,10 +24,10 @@
     "decoder/include/craw/Decoder.h": "a4c3e26b46d18bbd56d111e754ea22156ceebd2df9d3f8670b323716f288bfc7",
     "decoder/include/craw/Reader.h": "7d02788037bdc2c350208e179226b5205afe43a482db60202730cd7ab2eeb881",
     "decoder/src/Crc32c.h": "58e717808d586c93376e3ae542b742841bfa44461f4a5f5534252113dd271fc4",
-    "decoder/src/Decoder.cpp": "c64defa58cd964dfec6f0b33b0e3312b154c7f6898d2c3809ff19c7228f9eb1f",
+    "decoder/src/Decoder.cpp": "8c26e03b9c711f8c1493b961e47a4cc1859321f737fb69b8caa8f1ac71826178",
     "decoder/src/Dense.cpp": "32b2cc0cdc97fbca7daee34b900f87f21c6bf891176ff3cbf3435095e2e68c32",
     "decoder/src/Dense.h": "b4b9b69a58c50b4828b3d5d3ccc8dd42302e9f2046ae4fb63ef96a01e4597021",
-    "decoder/src/NoiseLive.h": "d7af2cd434891136d355dd8de2124f2c9ab4417c60f03422ce02b1efd9032a48",
+    "decoder/src/NoiseLive.h": "72ce615eb882ad1fc2fe22a635d803bf823e28c9e7c9eaa5319d02a63df404ce",
     "decoder/src/Reader.cpp": "659f68d189619f4a5c0fdb89bc330bcc7fccb43f4dcc929e680f6341610ebe08",
     "decoder/tools/common/Clip.cpp": "c6f7cc71a457b4b106a677a016d0949182cd18e0e8635e0cee40e501bd306bee",
     "decoder/tools/common/Clip.h": "5faf28f5a6de045dadf7875c1d772a2dfacd57e270dc6064f9dcfff31f0257f4",

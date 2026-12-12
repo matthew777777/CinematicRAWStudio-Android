@@ -15,6 +15,9 @@
 #if defined(__ARM_NEON) && defined(__aarch64__)
 #include <arm_neon.h>
 #endif
+#if defined(_MSC_VER)
+#include <stdlib.h>  // _byteswap_uint64(), used by byteswap64() below
+#endif
 #ifdef CRAW_PROFILE
 #include <chrono>
 #endif
@@ -23,6 +26,20 @@ namespace craw {
 namespace {
 
 struct StepTable;  // NoiseLive.h
+
+// Byte-swap `v`. __builtin_bswap64() is a GCC/Clang intrinsic that MSVC does
+// not have, so call sites go through here instead (error C3861 on Windows).
+inline uint64_t byteswap64(uint64_t v) {
+#if defined(_MSC_VER)
+    return _byteswap_uint64(v);
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap64(v);
+#else
+    return (v >> 56) | ((v >> 40) & 0xFF00ull) | ((v >> 24) & 0xFF0000ull) | ((v >> 8) & 0xFF000000ull) |
+           ((v << 8) & 0xFF00000000ull) | ((v << 24) & 0xFF0000000000ull) | ((v << 40) & 0xFF000000000000ull) |
+           (v << 56);
+#endif
+}
 
 constexpr int kRiceLimit = 24;
 constexpr int kEscapeBits = 24;
