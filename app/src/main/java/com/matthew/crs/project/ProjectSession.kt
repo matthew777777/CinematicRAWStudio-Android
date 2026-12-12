@@ -24,6 +24,7 @@ class ProjectSession(private val context: Context, initial: SequenceProject) : A
         scope.launch {
             for (snapshot in saves) {
                 try { ProjectStore.save(context, snapshot); if (project == snapshot) saved = true }
+                catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) { error = "Project could not be saved: ${failure.message}" }
             }
         }.invokeOnCompletion { scope.cancel() }

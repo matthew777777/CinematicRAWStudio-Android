@@ -53,7 +53,8 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                 prefs.edit().putString("codec", settings.codec.name).putInt("height", settings.height)
                     .putInt("bitrate", settings.bitrateMbps).putBoolean("audio", settings.audio).apply()
                 queued = true
-            } catch (error: Exception) { failure = error.message ?: "Cannot queue export" }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { failure = error.message ?: "Cannot queue export" }
             finally { submitting = false }
         }
     }

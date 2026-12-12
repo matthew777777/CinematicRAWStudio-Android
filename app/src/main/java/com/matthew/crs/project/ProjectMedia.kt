@@ -24,10 +24,13 @@ object ProjectMedia {
         require(name.endsWith(".craw", true)) { "Choose a .craw take" }
         return CrawClip.open(context, uri)?.use { clip ->
             val i = clip.info
-            require(i.frames > 0 && i.fps > 0) { "This take has no readable frames" }
+            require(i.frames > 0) { "This take has no readable frames" }
+            // Still bursts record no frame rate (fps 0); the timeline only
+            // needs a positive rate, so fall back to 30 like CompactConverter.
+            val fps = if (i.fps > 0) i.fps else 30.0
             val asset = SourceAsset(uri = uri.toString(), name = name, kind = AssetKind.CRAW,
-                durationUs = (i.frames * 1_000_000.0 / i.fps).toLong(), width = i.width, height = i.height,
-                frames = i.frames, fps = i.fps, hasAudio = i.hasAudio, rgb = i.rgb)
+                durationUs = (i.frames * 1_000_000.0 / fps).toLong(), width = i.width, height = i.height,
+                frames = i.frames, fps = fps, hasAudio = i.hasAudio, rgb = i.rgb)
             if (i.hasAudio) {
                 val file = audioFile(context, asset); file.parentFile!!.mkdirs()
                 val temp = File(file.path + ".part")
@@ -85,6 +88,18 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     private var metadata: com.matthew.crs.rapidraw.RapidSourceMetadata? = null
     private var outputs = emptyArray<Bitmap>()
     private var next = 0
+    // Immutable copies handed to Compose. Publishing a scratch buffer directly
+    // tears: the UI thread can still be drawing it while this thread clears
+    // and redraws it two frames later (visible as the preview cut in half
+    // while scrubbing sliders). Copies are retained for a few frames before
+    // recycling so a lagging draw never touches a recycled bitmap.
+    private val published = mutableListOf<Bitmap>()
+    private fun publish(scratch: Bitmap): Bitmap {
+        val copy = Bitmap.createBitmap(scratch, 0, 0, scratch.width, scratch.height)
+        published.add(copy)
+        while (published.size > 4) published.removeAt(0).recycle()
+        return copy
+    }
     private data class CachedFrame(val bitmap: Bitmap, val metadata: com.matthew.crs.rapidraw.RapidSourceMetadata)
     private val cache = object : LinkedHashMap<String, CachedFrame>(16, .75f, true) {}
     private var cachedGrade: String? = null
@@ -133,7 +148,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         }
         val out = outputs[next]; next = 1 - next
         val canvas = Canvas(out); canvas.drawColor(Color.BLACK)
-        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return out
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return publish(out)
         check(sample.clip.legacyGrade == null) { "Reset this clip's legacy grade before rendering" }
         val key = "${sample.asset.uri}:${sample.sourceFrame}:${gradeHash(sample.clip.grade.encoded)}:$view"
         val cached = if (proxy) cache[key] else null
@@ -149,7 +164,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             canvas.drawBitmap(bitmap, null, RectF((out.width-width)/2, (out.height-height)/2,
                 (out.width+width)/2, (out.height+height)/2), paint)
         } finally { if (cached == null && (!proxy || cache[key]?.bitmap !== bitmap)) bitmap.recycle() }
-        return out
+        return publish(out)
     }
     fun renderP010(project: SequenceProject, frame: Long, image: android.media.Image) {
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame))
@@ -180,7 +195,10 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         source?.close(); source = null
         metadata = null; assetId = null
     }
-    override fun close() { closeSource(); cache.values.forEach { it.bitmap.recycle() }; cache.clear(); cacheBytes = 0; outputs = emptyArray() }
+    // Published/scratch bitmaps are not recycled here: Compose may still be
+    // drawing the last published copy while the screen tears down. Dropping
+    // the references lets the bitmap finalizers reclaim them.
+    override fun close() { closeSource(); cache.values.forEach { it.bitmap.recycle() }; cache.clear(); cacheBytes = 0; outputs = emptyArray(); published.clear() }
 }
 
 object P010Output {

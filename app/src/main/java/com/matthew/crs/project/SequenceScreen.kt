@@ -44,6 +44,7 @@ fun SequenceScreen(id: String, onBack: () -> Unit) {
     var error by remember(id) { mutableStateOf<String?>(null) }
     LaunchedEffect(id) {
         try { loaded = withContext(Dispatchers.IO) { ProjectStore.load(context, id) } }
+        catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "Cannot open project" }
     }
     val initial = loaded
@@ -119,7 +120,8 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                     val replacement = withContext(Dispatchers.IO) { if (old.kind == AssetKind.CRAW) ProjectMedia.importRaw(context, uri) else ProjectMedia.importAudio(context, uri) }
                     s.edit { project -> project.copy(assets = project.assets.filterNot { it.id == old.id } + replacement,
                         clips = project.clips.map { if (it.assetId == old.id) it.copy(assetId = replacement.id) else it }) }
-                } catch (failure: Exception) { s.error = failure.message ?: "Cannot relink source" }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { s.error = failure.message ?: "Cannot relink source" }
                 finally { s.importing = false; relink = null }
             }
         }

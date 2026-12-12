@@ -29,12 +29,34 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         val wb=nativeUploadBayer(handle,frame,width,height,channels,levels,white,a,d65,neutral)
         sourceRaw=true; return RapidSourceMetadata(true,wb[0],wb[1])
     }
+    // Last packed grade of this session: during playback the grade is constant
+    // across frames, and re-encoding/re-parsing it (plus nativeConfigure) per
+    // frame was pure overhead. The native side keeps masks/LUT/scale bound
+    // across source uploads, so a cache hit needs no re-configure. As-shot
+    // temperature/tint are compared with a sub-perceptual tolerance because
+    // AWB metadata shifts by tiny amounts between frames.
+    private var cachedGrade: RapidRawGrade?=null
+    private var cachedMetadata: RapidSourceMetadata?=null
+    private var cachedOverlay: Int?=null
+    private var cachedPacked: ByteBuffer?=null
+    private fun samePackingInputs(a: RapidSourceMetadata,b: RapidSourceMetadata): Boolean =
+        a.isRaw==b.isRaw && a.sceneReferred==b.sceneReferred && a.dngBaseline==b.dngBaseline &&
+        a.highlightPreservation==b.highlightPreservation && a.baselineEnabled==b.baselineEnabled &&
+        a.baselineAmount==b.baselineAmount && a.compensateHighlights==b.compensateHighlights &&
+        a.upstreamTonemapperOverride==b.upstreamTonemapperOverride && a.coordinateScale==b.coordinateScale &&
+        kotlin.math.abs(a.asShotTemperature-b.asShotTemperature)<0.5 &&
+        kotlin.math.abs(a.asShotTint-b.asShotTint)<0.05
     private fun parameters(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): ByteBuffer {
         check(handle!=0L && sourceRaw==metadata.isRaw)
+        val cached=cachedPacked
+        if(cached!=null && cachedGrade===grade && cachedOverlay==overlay && cachedMetadata!=null && samePackingInputs(cachedMetadata!!,metadata))
+            return cached
         val values=JSONObject(grade.encode()).getJSONObject("parameters").toString().toByteArray(Charsets.UTF_8)
         val dims=nativeConfigure(handle,values,metadata.coordinateScale,metadata.isRaw)
         outputWidth=dims[0]; outputHeight=dims[1]
-        return RapidHost.prepare(grade,metadata,overlay)
+        val packed=RapidHost.prepare(grade,metadata,overlay)
+        cachedGrade=grade; cachedMetadata=metadata; cachedOverlay=overlay; cachedPacked=packed
+        return packed
     }
     @Synchronized fun render(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): Bitmap {
         val packed=parameters(grade,metadata,overlay)

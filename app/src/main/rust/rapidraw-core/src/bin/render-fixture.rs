@@ -130,6 +130,7 @@ fn main()->Result<(),String> {
     let restored=renderer.render_configured8(prepare(&defaults.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None)?)?;
     if restored!=reference.unwrap() {return Err("Resetting all host effects did not restore the exact default frame".into());}
     check_demosaic()?;
+    check_camera_calibration(&defaults)?;
     check_denoise()?;
     std::fs::write(directory.join("report.json"),serde_json::to_vec_pretty(&serde_json::json!({"adapter":renderer.adapter_name,"width":width,"height":height,
         "scope":"Independent graph bring-up on synthetic linear RGBA16F; not reference image parity or throughput acceptance","cases":results})).unwrap()).map_err(|e|e.to_string())?;
@@ -168,6 +169,45 @@ fn check_demosaic()->Result<(),String> {
         if psnr<45.0||measured>0.005 {return Err("Demosaic does not reproduce a smooth colour scene".into());}
         if false_colour>0.06 {return Err("Moire guard leaves false colour on a grille".into());}
     }
+    Ok(())
+}
+
+/// A flat camera-neutral field through a non-identity recorded calibration must
+/// render neutral grey. The demosaic/grade fixtures use identity matrices,
+/// which cannot catch a transposed camera-matrix packing in the calibration
+/// shader (that maps this neutral to a strong blue/green cast).
+fn check_camera_calibration(defaults:&serde_json::Value)->Result<(),String> {
+    const WIDTH:u32=64; const HEIGHT:u32=32;
+    // Recorded PhotonCamera D65 ColorMatrix (flat row-major) and its neutral.
+    let matrix=[0.60156f32,-0.08594,-0.125, -0.59375,1.59375,-0.02344, -0.16406,0.375,0.35156];
+    let neutral=[0.51855f32,1.0,0.39551];
+    let (black,white)=(256.0f32,16384.0f32);
+    let level=|channel:usize| (black + neutral[channel]*(white-black)*0.5).round() as u16;
+    let mut renderer=RapidRenderer::new(WIDTH,HEIGHT)?;
+    let assert_neutral=|output:&[u8],case:&str|->Result<(),String> {
+        let mut spread=0i32;
+        for pixel in output.chunks_exact(4) {
+            let (r,g,b)=(pixel[0] as i32,pixel[1] as i32,pixel[2] as i32);
+            spread=spread.max((r-g).abs()).max((g-b).abs()).max((r-b).abs());
+        }
+        println!("camera calibration {case}: max channel spread {spread}");
+        if spread>2 {return Err(format!("Camera calibration {case} left a channel spread of {spread}"));}
+        Ok(())
+    };
+    // Bayer path: flat neutral codes in RGGB phase.
+    let codes:Vec<u16>=(0..WIDTH*HEIGHT).map(|i|{let x=i%WIDTH;let y=i/WIDTH;let q=((y&1)*2+(x&1)) as usize;
+        level(if q==0 {0} else if q==3 {2} else {1})}).collect();
+    let wb=renderer.upload_bayer(&codes,[0,1,2,3],[black;4],white,&matrix,&matrix,&neutral)?;
+    if !wb.temperature.is_finite()||!(2500.0..8000.0).contains(&wb.temperature) {return Err(format!("Recorded neutral resolved to {}",wb.temperature));}
+    let grade=defaults.to_string();
+    let packed=prepare(&grade,true,wb.temperature,wb.tint,RawExposure::default(),BaselineOptions::default(),None)?;
+    renderer.configure(&grade,1.0,true)?;
+    assert_neutral(&renderer.render_configured8(packed)?,"bayer")?;
+    // Recorded-RGB path: flat neutral camera words straight into calibration.
+    let words:Vec<u16>=(0..WIDTH*HEIGHT).flat_map(|_| neutral.map(|n|half::f16::from_f32(n*0.5).to_bits()).into_iter().chain([half::f16::ONE.to_bits()])).collect();
+    let wb=renderer.upload_camera(&words,&matrix,&matrix,&neutral)?;
+    let packed=prepare(&grade,true,wb.temperature,wb.tint,RawExposure::default(),BaselineOptions::default(),None)?;
+    assert_neutral(&renderer.render_configured8(packed)?,"rgb")?;
     Ok(())
 }
 

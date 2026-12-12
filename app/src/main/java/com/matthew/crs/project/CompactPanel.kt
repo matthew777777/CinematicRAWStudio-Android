@@ -29,7 +29,8 @@ import kotlinx.coroutines.*
                     ExportQueue.enqueue(context,project,ExportSettings(output=ExportOutput.CRAW_COMPACT),parent.toString())
                     jobs.add(ExportQueue.jobs.last().id)
                 }
-            } catch(failure: Exception) {error=failure.message}
+            } catch(cancelled: CancellationException) {throw cancelled}
+            catch(failure: Exception) {error=failure.message}
             finally {busy=false}
         }
     }

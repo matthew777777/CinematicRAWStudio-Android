@@ -113,7 +113,8 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onBack: (() -> Unit)? = null) {
                 val project = SequenceProject(name = name.trim().ifBlank { "Untitled sequence" }, rate = FrameRate(fps))
                 withContext(Dispatchers.IO) { ProjectStore.save(context, project) }
                 create = false; onOpen(project.id)
-            } catch (failure: Exception) { error = failure.message; create = false }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message; create = false }
         }
     }) { Text("Create") } }, dismissButton = { TextButton(onClick = { create = false }) { Text("Cancel") } })
 }
