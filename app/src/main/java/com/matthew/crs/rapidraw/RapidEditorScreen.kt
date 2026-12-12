@@ -42,9 +42,10 @@ import kotlinx.coroutines.*
     val grade=remember(saved) { RapidDefaults.schema.decode(saved) }
     var chart by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     fun change(next: RapidRawGrade) {
-        if(next.encode()==saved) return
+        val encoded=next.encode()
+        if(encoded==saved) return
         if(!continuous || !recorded) {undo.add(saved);if(undo.size>80)undo.removeAt(0);recorded=continuous}
-        redo.clear(); saved=next.encode()
+        redo.clear(); saved=encoded
     }
     DisposableEffect(source) { onDispose { player?.close() } }
     LaunchedEffect(source) {
@@ -66,7 +67,13 @@ import kotlinx.coroutines.*
         if(source!=null && current!=null) {
             val updated=current.copy(clips=current.clips.map { it.copy(grade=RapidGradeSnapshot(saved)) })
             project=updated; player?.update(updated)
-            try { withContext(Dispatchers.IO) { RapidGradeStore.save(context,source.toString(),grade) } }
+            try {
+                withContext(Dispatchers.IO) { RapidGradeStore.save(context,source.toString(),grade) }
+                if(error?.startsWith("Cannot save grade:")==true) error=null
+            }
+            // A newer edit cancels this effect; that is normal superseding,
+            // not a failed save. Only real failures are shown.
+            catch(cancelled: CancellationException) { throw cancelled }
             catch(failure: Exception) { error="Cannot save grade: ${failure.message}" }
         } else if(source==null) {
             try {
@@ -74,7 +81,8 @@ import kotlinx.coroutines.*
                     compute.uploadLinearFrame(RapidComputeSession.chart(128,72),true)
                     compute.render(grade,RapidSourceMetadata(true,6504.0,0.0))
                 } }
-            } catch(failure: Exception) { error=failure.message }
+            } catch(cancelled: CancellationException) { throw cancelled }
+            catch(failure: Exception) { error=failure.message }
         }
     }
     LaunchedEffect(ExportQueue.running) { if(ExportQueue.running)player?.releaseForExport() else player?.let {it.seek(it.index)} }

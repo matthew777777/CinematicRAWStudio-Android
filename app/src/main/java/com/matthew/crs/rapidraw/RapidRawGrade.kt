@@ -15,6 +15,13 @@ data class RapidWheel(val hue: Double = 0.0, val saturation: Double = 0.0, val l
 data class ParameterRange(val min: Double, val max: Double, val step: Double)
 internal fun copyJson(value: Any): Any = when(value) { is JSONObject -> JSONObject(value.toString()); is JSONArray -> JSONArray(value.toString()); else -> value }
 
+/** Shallow copy sharing nested values (Android org.json has no copy constructor). */
+internal fun shallowCopyJson(value: JSONObject): JSONObject {
+    val copy = JSONObject()
+    for (key in value.keys()) copy.put(key, value.get(key))
+    return copy
+}
+
 class RapidSchema(defaultsJson: String, schemaJson: String) {
     private val defaults = JSONObject(defaultsJson)
     private val schema = JSONObject(schemaJson)
@@ -69,7 +76,7 @@ class RapidSchema(defaultsJson: String, schemaJson: String) {
             val wheel = values.getJSONObject("colorGrading").getJSONObject(range.key)
             require(wheel.getDouble("hue") in 0.0..360.0 && wheel.getDouble("saturation") in 0.0..100.0 && wheel.getDouble("luminance") in -100.0..100.0)
         }
-        return RapidRawGrade(this, values.toString(),output,lutInput)
+        return RapidRawGrade(this, values,output,lutInput)
     }
     /** A mask's own adjustments as a grade, so masks use the same controls. Missing keys are neutral. */
     fun local(adjustments: JSONObject): RapidRawGrade {
@@ -109,23 +116,31 @@ class RapidSchema(defaultsJson: String, schemaJson: String) {
         private val addedIn173 = listOf("motionBlurFootage", "motionBlurShutter", "pixelateAmount", "shakeReductionEnabled", "video")
     }
 }
-class RapidRawGrade internal constructor(private val schema: RapidSchema, private val json: String, val output: RapidOutput, val lutInput: LutInput) {
-    // Parsed once: a brush mask can hold thousands of points.
-    private val root by lazy { JSONObject(json) }
+class RapidRawGrade internal constructor(private val schema: RapidSchema, private val root: JSONObject, val output: RapidOutput, val lutInput: LutInput) {
+    // The tree is built once by the schema; edits copy-on-write along the
+    // changed path only, instead of re-parsing/re-serializing the whole
+    // grade (brush masks included) on every slider tick. Nested objects
+    // are never mutated after construction; accessors deep-copy on the
+    // way out. Serialized text is likewise produced at most once.
+    private val json: String by lazy { root.toString() }
     fun value(key: String): Any = copyJson(root.get(key))
     fun parameters() = JSONObject(json)
     fun number(key: String) = (value(key) as Number).toDouble()
     fun at(path: String): Any { var node: Any = root; for(key in path.split('.')) node = (node as JSONObject).get(key); return copyJson(node) }
-    fun withValue(key: String,value: Any) = schema.create(JSONObject(json).put(key,copyJson(value)),output,lutInput)
+    private fun copiedRoot(): JSONObject = shallowCopyJson(root)
+    fun withValue(key: String,value: Any) = schema.create(copiedRoot().put(key,copyJson(value)),output,lutInput)
     fun withPath(path: String,value: Any): RapidRawGrade {
-        val root = JSONObject(json); val keys = path.split('.'); var node = root
-        for(key in keys.dropLast(1)) node = node.getJSONObject(key)
-        node.put(keys.last(),copyJson(value)); return schema.create(root,output,lutInput)
+        val copy = copiedRoot(); val keys = path.split('.'); var node = copy
+        for(key in keys.dropLast(1)) {
+            val child = shallowCopyJson(node.getJSONObject(key))
+            node.put(key,child); node = child
+        }
+        node.put(keys.last(),copyJson(value)); return schema.create(copy,output,lutInput)
     }
     fun active(tool: String) = (root.get("activeTools") as JSONObject).optBoolean(tool,true)
     fun withActive(tool: String,enabled: Boolean) = withPath("activeTools.$tool",enabled)
-    fun withOutput(output: RapidOutput) = schema.create(JSONObject(json),output,lutInput)
-    fun withLutInput(input: LutInput) = schema.create(JSONObject(json),output,input)
+    fun withOutput(output: RapidOutput) = schema.create(shallowCopyJson(root),output,lutInput)
+    fun withLutInput(input: LutInput) = schema.create(shallowCopyJson(root),output,input)
     fun withWheel(range: WheelRange,wheel: RapidWheel) = withPath("colorGrading.${range.key}",JSONObject().put("hue",wheel.hue).put("saturation",wheel.saturation).put("luminance",wheel.luminance))
     fun withCurve(channel: CurveChannel, points: List<RapidPoint>): RapidRawGrade {
         val data = JSONArray(points.map { JSONObject().put("x",it.x).put("y",it.y) })
@@ -134,16 +149,20 @@ class RapidRawGrade internal constructor(private val schema: RapidSchema, privat
     fun withCurveMode(mode: String) = withValue("curveMode",mode).resolveCurves()
     fun withParametric(channel: CurveChannel,key: String,value: Double) = withPath("parametricCurve.${channel.key}.$key",value).resolveCurves()
     private fun resolveCurves(): RapidRawGrade {
-        val root = JSONObject(json)
-        val curves = if(root.getString("curveMode") == "point") root.getJSONObject("pointCurves") else JSONObject().apply {
-            CurveChannel.entries.forEach { channel -> put(channel.key,JSONArray(buildParametricPoints(root.getJSONObject("parametricCurve").getJSONObject(channel.key)).map { JSONObject().put("x",it.x).put("y",it.y) })) }
+        val copy = shallowCopyJson(root)
+        val curves = if(copy.getString("curveMode") == "point") copy.getJSONObject("pointCurves") else JSONObject().apply {
+            CurveChannel.entries.forEach { channel -> put(channel.key,JSONArray(buildParametricPoints(copy.getJSONObject("parametricCurve").getJSONObject(channel.key)).map { JSONObject().put("x",it.x).put("y",it.y) })) }
         }
-        root.put("curves",curves); return schema.create(root,output,lutInput)
+        copy.put("curves",curves); return schema.create(copy,output,lutInput)
     }
     fun reset(section: RapidSection): RapidRawGrade { var next = this; schema.sectionKeys(section).forEach { next = next.withValue(it,schema.defaultValue(it)) }; return next.resolveCurves() }
-    fun encode(): String = JSONObject().put("engine","rapidraw").put("version",RapidSchema.VERSION).put("sourceCommit",RapidSchema.SOURCE_COMMIT).put("output",output.name).put("lutInput",lutInput.name).put("parameters",JSONObject(json)).toString()
+    // Serializing the whole parameter JSON (brush masks included) is kept
+    // to one result per grade: playback asks for it every frame.
+    private val encoded by lazy { JSONObject().put("engine","rapidraw").put("version",RapidSchema.VERSION).put("sourceCommit",RapidSchema.SOURCE_COMMIT).put("output",output.name).put("lutInput",lutInput.name).put("parameters",root).toString() }
+    fun encode(): String = encoded
 }
 data class RapidGradeSnapshot(val encoded: String = RapidDefaults.schema.defaults().encode()) {
-    init { RapidDefaults.schema.decode(encoded) }
-    fun grade() = RapidDefaults.schema.decode(encoded)
+    // Decoded once: decoding re-parses and re-validates the full grade.
+    private val decoded: RapidRawGrade = RapidDefaults.schema.decode(encoded)
+    fun grade(): RapidRawGrade = decoded
 }

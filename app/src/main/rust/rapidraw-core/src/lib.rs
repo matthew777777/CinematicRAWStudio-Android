@@ -46,7 +46,6 @@ mod range_masks;
 pub mod render;
 #[cfg(feature = "gpu")]
 pub mod dualgreen;
-#[cfg(feature = "gpu")]
 #[path = "generated/mask_raster.rs"]
 pub mod mask_raster;
 
@@ -165,6 +164,68 @@ mod tests {
         assert_eq!(std::mem::size_of::<image_processing::MaskAdjustments>(),1360);
         let block=run(&defaults());
         assert_eq!(bytemuck::bytes_of(&block).len(),crs_rapidraw_parameter_size());
+    }
+    /// XYZ->camera matrix (flat row-major) of a synthetic camera whose primaries
+    /// are scaled by non-unit gains, so neither the matrix nor the neutral is identity.
+    fn synthetic_xyz_to_camera(primaries: [(f64, f64); 3], gains: [f64; 3]) -> Vec<f32> {
+        use glam::DMat3;
+        let columns: Vec<glam::DVec3> = primaries.iter().map(|&(x, y)| glam::DVec3::new(x / y, 1.0, (1.0 - x - y) / y)).collect();
+        let primaries = DMat3::from_cols(columns[0], columns[1], columns[2]);
+        let camera_to_xyz = primaries * DMat3::from_diagonal(glam::DVec3::from_array(gains));
+        let xyz_to_camera = camera_to_xyz.inverse().to_cols_array();
+        let mut flat = Vec::with_capacity(9);
+        for row in 0..3 { for col in 0..3 { flat.push(xyz_to_camera[col * 3 + row] as f32); } }
+        flat
+    }
+    fn camera_neutral_of(xyz_to_camera: &[f32], white_xy: (f64, f64)) -> [f32; 3] {
+        let white = [white_xy.0 / white_xy.1, 1.0, (1.0 - white_xy.0 - white_xy.1) / white_xy.1];
+        let mut neutral = [0.0f32; 3];
+        for row in 0..3 {
+            neutral[row] = (0..3).map(|c| xyz_to_camera[row * 3 + c] as f64 * white[c]).sum::<f64>() as f32;
+        }
+        let green = neutral[1];
+        neutral.map(|v| v / green)
+    }
+    fn apply_columns(columns: &[[f32; 3]], value: [f32; 3]) -> [f32; 3] {
+        let mut out = [0.0f32; 3];
+        for channel in 0..3 { for row in 0..3 { out[row] += columns[channel][row] * value[channel]; } }
+        out
+    }
+    #[test] fn camera_calibration_maps_neutral_to_working_white() {
+        use crate::white_balance::{camera_to_working, WhiteBalance};
+        // A daylight neutral through its own D65 matrix must come back neutral,
+        // and the estimated illuminant must be D65. Identity-matrix fixtures
+        // cannot catch a transposed packing; this non-identity case can.
+        let d65 = synthetic_xyz_to_camera([(0.66, 0.31), (0.29, 0.62), (0.145, 0.055)], [0.92, 1.18, 0.71]);
+        let neutral = camera_neutral_of(&d65, (0.3127, 0.3290));
+        let wb = WhiteBalance::from_camera_neutral(&d65, &neutral).expect("D65 neutral must resolve");
+        let reference = WhiteBalance::reference();
+        assert!((wb.temperature - reference.temperature).abs() < 40.0, "temperature {} vs reference {}", wb.temperature, reference.temperature);
+        assert!((wb.tint - reference.tint).abs() < 1.0, "tint {} vs reference {}", wb.tint, reference.tint);
+        let columns = camera_to_working(&d65, &neutral).expect("camera calibration must resolve");
+        let working = apply_columns(&columns, neutral);
+        let peak = working.iter().copied().fold(0.0f32, f32::max);
+        assert!(working.iter().all(|v| (v / peak - 1.0).abs() < 0.002), "neutral mapped to {working:?}");
+        // Tungsten neutral through the dual-illuminant solver with both matrices.
+        let a = synthetic_xyz_to_camera([(0.68, 0.30), (0.31, 0.60), (0.155, 0.05)], [0.85, 1.22, 0.66]);
+        let tungsten = camera_neutral_of(&a, (0.4476, 0.4074));
+        let (wb_a, matrix_a) = WhiteBalance::from_dual_illuminant_camera_neutral(&a, &d65, &tungsten).expect("dual illuminant must resolve");
+        let tungsten_wb = WhiteBalance::from_xy(0.4476, 0.4074);
+        assert!((wb_a.temperature - tungsten_wb.temperature).abs() < 80.0, "temperature {} vs tungsten {}", wb_a.temperature, tungsten_wb.temperature);
+        assert!((wb_a.tint - tungsten_wb.tint).abs() < 2.0, "tint {} vs tungsten {}", wb_a.tint, tungsten_wb.tint);
+        let columns_a = camera_to_working(&matrix_a, &tungsten).expect("camera calibration must resolve");
+        let working_a = apply_columns(&columns_a, tungsten);
+        let peak_a = working_a.iter().copied().fold(0.0f32, f32::max);
+        assert!(working_a.iter().all(|v| (v / peak_a - 1.0).abs() < 0.002), "tungsten neutral mapped to {working_a:?}");
+        // Regression case from a recorded PhotonCamera take: with its real
+        // matrix, the unity-neutral fallback maps white to [0.33, 1.02, 0.23]
+        // (green cast); the recorded neutral must map to neutral.
+        let recorded: [f32; 9] = [0.60156, -0.08594, -0.125, -0.59375, 1.59375, -0.02344, -0.16406, 0.375, 0.35156];
+        let recorded_neutral = [0.51855, 1.0, 0.39551];
+        let columns_r = camera_to_working(&recorded, &recorded_neutral).expect("recorded calibration must resolve");
+        let working_r = apply_columns(&columns_r, recorded_neutral);
+        let peak_r = working_r.iter().copied().fold(0.0f32, f32::max);
+        assert!(working_r.iter().all(|v| (v / peak_r - 1.0).abs() < 0.002), "recorded neutral mapped to {working_r:?}");
     }
     #[test] fn ffi_rejects_invalid_input_and_small_output() {
         let mut out=[0u8;16];

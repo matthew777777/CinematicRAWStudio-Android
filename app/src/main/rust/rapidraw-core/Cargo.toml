@@ -8,7 +8,9 @@ license = "AGPL-3.0-or-later"
 crate-type = ["staticlib", "rlib"]
 
 [features]
-default = []
+# image+rayon are on by default: mask_raster needs them even without the GPU
+# renderer, and mask_generation re-exports it unconditionally.
+default = ["dep:image", "dep:rayon"]
 gpu = ["dep:wgpu", "dep:half", "dep:image", "dep:rayon", "dep:log", "dep:pollster", "dep:imageproc", "dep:anyhow"]
 
 [dependencies]

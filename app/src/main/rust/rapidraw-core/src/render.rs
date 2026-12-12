@@ -100,7 +100,7 @@ impl RapidRenderer {
         let view=texture.create_view(&Default::default());
         self.input=Some(GpuImageEntry{id:self.next_id,texture,texture_view:view,
             is_raw,guided:GuidedCache::default(),width:self.width,height:self.height,
-            scale:1.0,footage:true,noise_key:self.noise_key});
+            scale:1.0/self.resources.source_scale,footage:true,noise_key:self.noise_key});
         self.next_id=self.next_id.checked_add(1).ok_or("Source identity overflow")?;
         Ok(())
     }
@@ -173,7 +173,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         queue.submit(Some(encoder.finish()));
         self.input=Some(GpuImageEntry{id:self.next_id,texture:linear,texture_view:view,
             is_raw:1,guided:GuidedCache::default(),width:self.width,height:self.height,
-            scale:1.0,footage:true,noise_key:self.noise_key});
+            scale:1.0/self.resources.source_scale,footage:true,noise_key:self.noise_key});
         self.camera_source=Some(camera);self.next_id=self.next_id.checked_add(1).ok_or("Source identity overflow")?;
         Ok(wb)
     }
