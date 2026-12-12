@@ -1,7 +1,7 @@
 {
   "commits": {
-    "encoder": "f582747dc9a0a9f59ad3212c0c9ef6127b91491f",
-    "decoder + tools/common": "dad7dc0d7a1e06aa017d29a010e96af876990e27"
+    "encoder": "8eb6c003d6456da8b8edc0d131e1b31d89ff959d",
+    "decoder + tools/common": "76b5a10b9b7ddecc31da1b3e096e4cd845109f51"
   },
   "sha256": {
     "encoder/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -29,8 +29,8 @@
     "decoder/src/Dense.h": "b4b9b69a58c50b4828b3d5d3ccc8dd42302e9f2046ae4fb63ef96a01e4597021",
     "decoder/src/NoiseLive.h": "d7af2cd434891136d355dd8de2124f2c9ab4417c60f03422ce02b1efd9032a48",
     "decoder/src/Reader.cpp": "659f68d189619f4a5c0fdb89bc330bcc7fccb43f4dcc929e680f6341610ebe08",
-    "decoder/tools/common/Clip.cpp": "d71581eddcf8c6ec8c82bb6f5bdb4535a1066a3c51af66c48d4731f62c30f365",
-    "decoder/tools/common/Clip.h": "953599ba8ffc97314601a9f61bf23d0063f92670078aca59acaf74f3dfad65ee",
+    "decoder/tools/common/Clip.cpp": "c6f7cc71a457b4b106a677a016d0949182cd18e0e8635e0cee40e501bd306bee",
+    "decoder/tools/common/Clip.h": "5faf28f5a6de045dadf7875c1d772a2dfacd57e270dc6064f9dcfff31f0257f4",
     "decoder/tools/common/Json.h": "f6a5eddfac788193e00a28d3a9cac1f3772c665c7e4ba51f254154775f0df806",
     "decoder/tools/craw_compact.cpp": "19e99057428b72d7424ace4b4c65719f8f93c2094b921ed89a3ccc8dd075d05d"
   }
