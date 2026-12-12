@@ -13,9 +13,11 @@ object CompactConverter {
         val parent=CrawSiblingFiles.find(context,uri,grant)
         val name=ProjectMedia.name(context,uri)
         val source=CrawClip.open(context,uri)?.use {c ->val i=c.info
-            require(!i.recovered && i.frames>0 && i.fps>0) {"Repair incomplete/recovered takes before converting"}
-            SourceAsset(uri=uri.toString(),name=name,kind=AssetKind.CRAW,durationUs=(i.frames*1_000_000.0/i.fps).toLong(),
-                width=i.width,height=i.height,frames=i.frames,fps=i.fps,hasAudio=i.hasAudio,rgb=i.rgb)
+            require(!i.recovered && i.frames>0) {"Repair incomplete/recovered takes before converting"}
+            // Some complete takes record video.fps_num 0 (burst captures). The conversion never uses the rate, so fall back to 30 for the timeline.
+            val fps=if(i.fps>0) i.fps else 30.0
+            SourceAsset(uri=uri.toString(),name=name,kind=AssetKind.CRAW,durationUs=(i.frames*1_000_000.0/fps).toLong(),
+                width=i.width,height=i.height,frames=i.frames,fps=fps,hasAudio=i.hasAudio,rgb=i.rgb)
         } ?: error("Cannot open the original take")
         // This snapshot identifies the whole take; compaction never bakes timeline trims/grades.
         return SequenceProject(name=name.substringBeforeLast('.'),rate=FrameRate.fromFps(source.fps)).append(source) to parent.parent
