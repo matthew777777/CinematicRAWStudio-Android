@@ -7,7 +7,7 @@ import com.matthew.crs.CrawClip
 import java.io.Closeable
 
 /** CRAW decoding and DualGreen demosaic, followed by RapidRAW's camera calibration. */
-class RapidFrameSource private constructor(private val clip: CrawClip,private val proxy: Boolean,
+class RapidFrameSource private constructor(private val clip: CrawClip,private val binning: Int,
     private val blob: HardwareBuffer?,private val camera: HardwareBuffer?, private val frameWidth: Int, private val frameHeight: Int,private val ownsClip: Boolean): Closeable {
     val info get()=clip.info
     val width get()=frameWidth
@@ -25,7 +25,7 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
             val neutral=clip.decodeRgb(index,camera!!) ?: error("Cannot decode recorded RGB frame ${index+1}")
             compute.uploadCameraFrame(camera,a,d65,neutral)
         } else {
-            val frame=clip.decodeToBlob(index,blob!!,proxy) ?: error("Cannot decode frame ${index+1}")
+            val frame=clip.decodeToBlob(index,blob!!,binning) ?: error("Cannot decode frame ${index+1}")
             require(frame.width==width && frame.height==height) { "Decoded Bayer dimensions differ from the source" }
             val channels=when(frame.cfa) {
                 0 -> intArrayOf(0,1,2,3)
@@ -47,15 +47,25 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
         internal fun fromClip(clip: CrawClip,proxy: Boolean,ownsClip: Boolean): RapidFrameSource {
             var blob: HardwareBuffer?=null; var camera: HardwareBuffer?=null
             try {
-                val width=if(proxy) clip.info.width/4*2 else clip.info.width and -2
-                val height=if(proxy) clip.info.height/4*2 else clip.info.height and -2
+                // Proxy binning: 1 = half size, 2 = quarter size for very large
+                // sources (an 8K still's half-size proxy is still 4096px wide,
+                // with full-size GPU intermediates). 0 = full size.
+                val binning=when {
+                    !proxy -> 0
+                    maxOf(clip.info.width,clip.info.height)>5120 -> 2
+                    else -> 1
+                }
+                val span=if(binning==0) 1 else 4*binning
+                val width=if(binning==0) clip.info.width and -2 else clip.info.width/span*2
+                val height=if(binning==0) clip.info.height and -2 else clip.info.height/span*2
                 require(width>0 && height>0)
                 if(!clip.info.rgb) {
-                    blob=HardwareBuffer.create(Math.multiplyExact(Math.multiplyExact(clip.info.width,clip.info.height),2),1,0x21,1,
+                    // BLOB width is in bytes: exactly the decoded output size.
+                    blob=HardwareBuffer.create(Math.multiplyExact(Math.multiplyExact(width,height),2),1,0x21,1,
                         HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
                 } else camera=HardwareBuffer.create(width,height,HardwareBuffer.RGBA_FP16,1,
                     HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
-                return RapidFrameSource(clip,proxy,blob,camera,width,height,ownsClip)
+                return RapidFrameSource(clip,binning,blob,camera,width,height,ownsClip)
             } catch(failure: Throwable) { camera?.close(); blob?.close(); if(ownsClip) clip.close(); throw failure }
         }
     }

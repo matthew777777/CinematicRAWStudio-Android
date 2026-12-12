@@ -54,7 +54,8 @@ import kotlinx.coroutines.*
             val loaded=withContext(Dispatchers.IO) {
                 val asset=ProjectMedia.importRaw(context,source)
                 val stored=RapidGradeStore.load(context,source.toString(),RapidDefaults.schema) ?: RapidDefaults.schema.defaults()
-                SequenceProject(name=asset.name.substringBeforeLast('.'),width=asset.width and -2,height=asset.height and -2,
+                val (pw,ph)=projectSizeFor(asset.width,asset.height)
+                SequenceProject(name=asset.name.substringBeforeLast('.'),width=pw,height=ph,
                     rate=FrameRate.fromFps(asset.fps)).append(asset,grade=RapidGradeSnapshot(stored.encode()))
             }
             saved=loaded.clips.first().grade.encoded; project=loaded

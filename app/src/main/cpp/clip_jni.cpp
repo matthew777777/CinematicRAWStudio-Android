@@ -41,11 +41,11 @@ Handle* from(jlong h) { return reinterpret_cast<Handle*>(h); }
 // Recorded lens shading applied to the mosaic: (v - black) * gain + black,
 // with the CRAW TUI developer's interpolation (grid points at cell centres,
 // bilinear, edges clamped; gain plane R, Gr, Gb, B by CFA position).
-// Playback proxy: 2x2 same-colour bin to a half-size mosaic of the same CFA
-// phase (output (x, y) averages the four samples of its colour in the 4x4
-// source block), lens shading applied at the block. Paused frames use the
-// full-resolution path.
-void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsigned threads);
+// Playback proxy: same-colour binning to a half-size mosaic of the same CFA
+// phase (bin=1: output (x, y) averages the four samples of its colour in the
+// 4x4 source block; bin=2: sixteen samples in 8x8 for very large sources),
+// lens shading applied at the block. Paused frames use the full-resolution path.
+void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsigned threads, unsigned bin);
 
 void applyShading(const craw::tools::RawFrame& raw, uint16_t* dst, unsigned threads) {
     const uint32_t W = raw.width, H = raw.height;
@@ -95,8 +95,10 @@ void applyShading(const craw::tools::RawFrame& raw, uint16_t* dst, unsigned thre
     for (auto& th : pool) th.join();
 }
 
-void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsigned threads) {
-    const uint32_t W = raw.width, H = raw.height, OW = W / 4 * 2, OH = H / 4 * 2;
+void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsigned threads, unsigned bin) {
+    // bin=1: half size (4x4 blocks), bin=2: quarter size (8x8 blocks), same CFA phase.
+    const uint32_t S = 4 * bin;
+    const uint32_t W = raw.width, H = raw.height, OW = W / S * 2, OH = H / S * 2;
     const int cols = raw.shadingColumns, rows = raw.shadingRows;
     static const int kColour[4][4] = {{0, 1, 1, 2}, {1, 0, 2, 1}, {1, 2, 0, 1}, {2, 1, 1, 0}};
     const int* colour = kColour[raw.cfa & 3];
@@ -115,33 +117,36 @@ void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsig
     };
     std::vector<int> cx0(OW / 2), cx1(OW / 2);
     std::vector<float> cw(OW / 2);
-    for (uint32_t q = 0; q < OW / 2; ++q) axis((q * 4 + 2.0) / W, std::max(cols, 1), cx0[q], cx1[q], cw[q]);
+    for (uint32_t q = 0; q < OW / 2; ++q) axis((q * S + S / 2.0) / W, std::max(cols, 1), cx0[q], cx1[q], cw[q]);
     auto work = [&](uint32_t y0, uint32_t y1) {
         std::vector<float> rowGain(shaded ? size_t(cols) * 4 : 0);
         for (uint32_t oy = y0; oy < y1; ++oy) {
-            const uint32_t py = oy & 1, by = (oy >> 1) * 4 + py;
+            const uint32_t py = oy & 1, by = (oy >> 1) * S + py;
             if (shaded) {
                 int r0i, r1i; float wy;
-                axis((by + 1.5) / H, rows, r0i, r1i, wy);
+                axis((by + (S - 2) / 2 + 0.5) / H, rows, r0i, r1i, wy);
                 const float* G = raw.shadingGains.data();
                 for (size_t k = 0; k < rowGain.size(); ++k)
                     rowGain[k] = G[size_t(r0i) * cols * 4 + k] + (G[size_t(r1i) * cols * 4 + k] - G[size_t(r0i) * cols * 4 + k]) * wy;
             }
-            const uint16_t* r0 = raw.pixels.data() + size_t{by} * W;
-            const uint16_t* r2 = r0 + 2 * size_t{W};
             uint16_t* d = dst + size_t{oy} * OW;
+            const float samples = float(S / 2) * float(S / 2);
             for (uint32_t ox = 0; ox < OW; ++ox) {
-                const uint32_t px = ox & 1, bx = (ox >> 1) * 4 + px;
+                const uint32_t px = ox & 1, bx = (ox >> 1) * S + px;
                 const int pos = static_cast<int>(py * 2 + px);
                 const float b = static_cast<float>(raw.black[pos]);
-                const float sum = static_cast<float>(r0[bx] + r0[bx + 2] + r2[bx] + r2[bx + 2]);
+                float sum = 0.f;
+                for (uint32_t dy = 0; dy < S; dy += 2) {
+                    const uint16_t* row = raw.pixels.data() + size_t(by + dy) * W;
+                    for (uint32_t dx = 0; dx < S; dx += 2) sum += row[bx + dx];
+                }
                 float g = 1.f;
                 if (shaded) {
                     const uint32_t q = ox >> 1;
                     const float a0 = rowGain[size_t(cx0[q]) * 4 + plane[pos]], a1 = rowGain[size_t(cx1[q]) * 4 + plane[pos]];
                     g = a0 + (a1 - a0) * cw[q];
                 }
-                d[ox] = static_cast<uint16_t>(std::clamp((sum * 0.25f - b) * g + b + 0.5f, 0.f, 65535.f));
+                d[ox] = static_cast<uint16_t>(std::clamp((sum / samples - b) * g + b + 0.5f, 0.f, 65535.f));
             }
         }
     };
@@ -275,7 +280,7 @@ Java_com_matthew_crs_CrawClip_nativePreview(JNIEnv* env, jclass, jlong h) {
 //    shadeCols, shadeRows, gains (R, Gr, Gb, B per point)...]
 // Null for RGB (binned) frames or on error.
 JNIEXPORT jfloatArray JNICALL
-Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, jint index, jobject blob, jboolean half,
+Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, jint index, jobject blob, jint binning,
                                                  jint threadCount) {
     auto* p = from(h);
     if (!p || p->clip.isRgb() || index < 0 || static_cast<size_t>(index) >= p->clip.frameCount()) return nullptr;
@@ -295,7 +300,12 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
         auto raw = p->clip.frameRaw(static_cast<size_t>(index), threads);
         const auto decodedAt = std::chrono::steady_clock::now();
         const auto c1 = std::chrono::steady_clock::now();
-        const size_t bytes = raw.pixels.size() * 2;
+        // binning 1 = half size, 2 = quarter size; the blob only needs the
+        // binned output, not the full decoded frame.
+        const unsigned bin = binning > 0 ? static_cast<unsigned>(binning) : 0;
+        const uint32_t ow = bin ? raw.width / (4 * bin) * 2 : raw.width;
+        const uint32_t oh = bin ? raw.height / (4 * bin) * 2 : raw.height;
+        const size_t bytes = size_t{ow} * oh * 2;
         AHardwareBuffer_Desc d{};
         AHardwareBuffer_describe(hb, &d);
         if (static_cast<size_t>(d.width) * d.height < bytes) return nullptr;
@@ -303,8 +313,8 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
         if (AHardwareBuffer_lock(hb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &dst) != 0) return nullptr;
         const bool shaded = raw.shadingColumns > 0 && raw.shadingRows > 0 &&
             raw.shadingGains.size() == size_t{raw.shadingColumns} * raw.shadingRows * 4;
-        if (half) {
-            binHalf(raw, shaded, static_cast<uint16_t*>(dst), threads);
+        if (bin) {
+            binHalf(raw, shaded, static_cast<uint16_t*>(dst), threads, bin);
         } else if (shaded) {
             applyShading(raw, static_cast<uint16_t*>(dst), threads);
         } else {
@@ -317,7 +327,6 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
             __android_log_print(ANDROID_LOG_INFO, "CrawClip", "decode %.1f ms, shade+copy %.1f ms",
                 std::chrono::duration<double, std::milli>(c1 - c0).count(),
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c1).count());
-        const uint32_t ow = half ? raw.width / 4 * 2 : raw.width, oh = half ? raw.height / 4 * 2 : raw.height;
         std::vector<float> out = {static_cast<float>(ow), static_cast<float>(oh), static_cast<float>(raw.cfa)};
         for (double b : raw.black) out.push_back(static_cast<float>(b));
         out.push_back(static_cast<float>(raw.white));

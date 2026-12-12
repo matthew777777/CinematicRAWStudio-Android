@@ -10,6 +10,16 @@ class SequenceTest {
     private fun source(name: String = "take", fps: Double = 30.0, frames: Int = 300, audio: Boolean = true) =
         SourceAsset(uri = "content://test/$name", name = "$name.craw", kind = AssetKind.CRAW,
             durationUs = (frames * 1e6 / fps).toLong(), width = 2040, height = 1144, frames = frames, fps = fps, hasAudio = audio)
+    @Test fun projectSizeForClampsOversizeSourcesProportionally() {
+        // 8K still burst: validated canvas is capped at 4096, aspect preserved.
+        assertEquals(4096 to 3072, projectSizeFor(8192, 6144))
+        assertEquals(2040 to 1144, projectSizeFor(2040, 1144))
+        assertEquals(4096 to 2040, projectSizeFor(8192, 4080))
+        // A project at the clamped size validates with the oversize asset.
+        val big = source("burst").copy(width = 8192, height = 6144, frames = 8, durationUs = 266_666)
+        val (w, h) = projectSizeFor(big.width, big.height)
+        SequenceProject(width = w, height = h).append(big).validated()
+    }
     @Test fun rationalFrameBoundariesRoundTrip() {
         listOf(FrameRate(24), FrameRate(25), FrameRate(30), FrameRate(60), FrameRate(24000,1001), FrameRate(30000,1001)).forEach { rate ->
             for (frame in 0L..20000L) { assertEquals(frame, rate.frame(rate.time(frame))); assertEquals(frame, rate.framesFor(rate.time(frame))) }
