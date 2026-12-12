@@ -28,7 +28,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import com.matthew.crs.project.ExportQueue
+import com.matthew.crs.rapidraw.RapidComputeSession
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** Top-level places (bottom navigation); the editor and a project open full screen over them. */
 enum class Tab(val title: String) { Library("Library"), Projects("Projects"), Exports("Exports") }
@@ -86,6 +90,9 @@ class MainActivity : ComponentActivity() {
         }
         hideSystemBars()
         ExportQueue.load(this)
+        // Compile GPU pipelines in the background while the library is browsed,
+        // so opening a take does not stall on first-frame shader compilation.
+        lifecycleScope.launch(Dispatchers.IO) { RapidComputeSession.warmUp() }
         setContent {
             StudioTheme {
                 var rapidPreview by rememberSaveable { mutableStateOf(intent.getBooleanExtra("rapidraw_editor_preview", false)) }
