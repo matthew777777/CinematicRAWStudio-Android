@@ -91,15 +91,12 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     // Immutable copies handed to Compose. Publishing a scratch buffer directly
     // tears: the UI thread can still be drawing it while this thread clears
     // and redraws it two frames later (visible as the preview cut in half
-    // while scrubbing sliders). Copies are retained for a few frames before
-    // recycling so a lagging draw never touches a recycled bitmap.
-    private val published = mutableListOf<Bitmap>()
-    private fun publish(scratch: Bitmap): Bitmap {
-        val copy = Bitmap.createBitmap(scratch, 0, 0, scratch.width, scratch.height)
-        published.add(copy)
-        while (published.size > 4) published.removeAt(0).recycle()
-        return copy
-    }
+    // while scrubbing sliders). Published copies must NEVER be recycled
+    // manually: Compose display lists can retain them arbitrarily long
+    // during fast scrubbing, and drawing a recycled bitmap crashes. They
+    // are reclaimed by GC once Compose drops the reference.
+    private fun publish(scratch: Bitmap): Bitmap =
+        Bitmap.createBitmap(scratch, 0, 0, scratch.width, scratch.height)
     private data class CachedFrame(val bitmap: Bitmap, val metadata: com.matthew.crs.rapidraw.RapidSourceMetadata)
     private val cache = object : LinkedHashMap<String, CachedFrame>(16, .75f, true) {}
     private var cachedGrade: String? = null
@@ -195,10 +192,10 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         source?.close(); source = null
         metadata = null; assetId = null
     }
-    // Published/scratch bitmaps are not recycled here: Compose may still be
-    // drawing the last published copy while the screen tears down. Dropping
-    // the references lets the bitmap finalizers reclaim them.
-    override fun close() { closeSource(); cache.values.forEach { it.bitmap.recycle() }; cache.clear(); cacheBytes = 0; outputs = emptyArray(); published.clear() }
+    // Published bitmaps are deliberately not recycled here either (see
+    // publish): Compose may still be drawing the last copy while the
+    // screen tears down. Dropping references lets GC reclaim them.
+    override fun close() { closeSource(); cache.values.forEach { it.bitmap.recycle() }; cache.clear(); cacheBytes = 0; outputs = emptyArray() }
 }
 
 object P010Output {
