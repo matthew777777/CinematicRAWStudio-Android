@@ -11,8 +11,36 @@ pub struct GpuContext {
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<wgpu::Queue>,
     pub limits: wgpu::Limits,
+    pub adapter_name: String,
     pub(crate) compute: Arc<OnceLock<crate::rapid_compute::ComputePipelines>>,
     pub pipelines: Arc<OnceLock<Arc<GpuPipelines>>>,
+    pub demosaic_pipelines: Arc<OnceLock<Arc<crate::dualgreen::DualGreenPipelines>>>,
+    pub camera_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
+}
+
+/// One device per process: creating an adapter/device and translating +
+/// compiling every shader on each session made the first frame of every
+/// editor open take seconds. Sessions share the context (and its lazily
+/// compiled pipelines); per-session state stays in RapidRenderer.
+static SHARED_CONTEXT: OnceLock<Result<GpuContext, String>> = OnceLock::new();
+fn shared_context() -> Result<GpuContext, String> {
+    SHARED_CONTEXT.get_or_init(|| {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: if cfg!(target_os="android") { wgpu::Backends::VULKAN } else { wgpu::Backends::PRIMARY },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
+        })).map_err(|e| e.to_string())?;
+        let limits = adapter.limits();
+        let adapter_name = format!("{} / {:?}", adapter.get_info().name, adapter.get_info().backend);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("CRS RapidRAW compute"), required_limits: limits.clone(), ..Default::default()
+        })).map_err(|e| e.to_string())?;
+        Ok(GpuContext { device: Arc::new(device), queue: Arc::new(queue), limits, adapter_name,
+            compute: Arc::new(OnceLock::new()), pipelines: Arc::new(OnceLock::new()),
+            demosaic_pipelines: Arc::new(OnceLock::new()), camera_pipeline: Arc::new(OnceLock::new()) })
+    }).clone()
 }
 pub struct GpuImageEntry {
     pub id: u64,
@@ -42,7 +70,6 @@ pub struct RapidRenderer {
     width: u32,
     height: u32,
     camera_source: Option<wgpu::Texture>,
-    camera_pipeline: OnceLock<wgpu::ComputePipeline>,
     demosaic: Option<crate::dualgreen::DualGreenPipeline>,
     resources: resources::RenderResources,
     delivery: std::sync::Mutex<Option<crate::delivery::P010Delivery>>,
@@ -50,26 +77,15 @@ pub struct RapidRenderer {
 
 impl RapidRenderer {
     pub fn new(width: u32, height: u32) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: if cfg!(target_os="android") { wgpu::Backends::VULKAN } else { wgpu::Backends::PRIMARY },
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
-        })).map_err(|e| e.to_string())?;
-        let limits=adapter.limits();
-        if width==0 || height==0 || width>limits.max_texture_dimension_2d || height>limits.max_texture_dimension_2d {
+        let context=shared_context()?;
+        if width==0 || height==0 || width>context.limits.max_texture_dimension_2d || height>context.limits.max_texture_dimension_2d {
             return Err("Source dimensions exceed GPU limits".into());
         }
-        let adapter_name=format!("{} / {:?}",adapter.get_info().name,adapter.get_info().backend);
-        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label:Some("CRS RapidRAW compute"),required_limits:limits.clone(), ..Default::default()
-        })).map_err(|e|e.to_string())?;
-        let context=GpuContext {device:Arc::new(device),queue:Arc::new(queue),limits,compute:Arc::new(OnceLock::new()),pipelines:Arc::new(OnceLock::new())};
+        let adapter_name=context.adapter_name.clone();
         let scope=context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let processor=GpuProcessor::new(context.clone(),width,height)?;
         if let Some(error)=pollster::block_on(scope.pop()) {return Err(error.to_string());}
-        Ok(Self { adapter_name,context,processor,input:None,next_id:1,noise_key:0,width,height,camera_source:None,camera_pipeline:OnceLock::new(),demosaic:None,resources:Default::default(),delivery:std::sync::Mutex::new(None) })
+        Ok(Self { adapter_name,context,processor,input:None,next_id:1,noise_key:0,width,height,camera_source:None,demosaic:None,resources:Default::default(),delivery:std::sync::Mutex::new(None) })
     }
 
     /// Accept scene-linear working-space RGBA16F, not uncalibrated camera RGB.
@@ -147,7 +163,7 @@ impl RapidRenderer {
             wgpu::Extent3d{width:self.width,height:self.height,depth_or_array_layers:1}); }
         let mut packed=Vec::new();for column in columns {packed.extend(column);packed.push(0.0f32);}
         let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("Camera calibration"),contents:bytemuck::cast_slice(&packed),usage:wgpu::BufferUsages::UNIFORM});
-        let pipeline=self.camera_pipeline.get_or_init(||{
+        let pipeline=self.context.camera_pipeline.get_or_init(||{
             let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("Camera working-space adapter"),source:wgpu::ShaderSource::Wgsl(r#"
 struct Camera { matrix: mat3x3<f32> }
 @group(0) @binding(0) var camera: texture_2d<f32>;
