@@ -221,7 +221,9 @@ Java_com_matthew_crs_CrawClip_nativeInfo(JNIEnv* env, jclass, jlong h) {
     int codec = 0, bitDepth = 0;
     if (c.frameCount() > 0) {
         try {
-            const auto raw = c.frameRaw(0, 1);
+            // Metadata only: decoding frame 0 here (single-threaded) made
+            // every open pay a full frame decode just for ISO/neutral.
+            const auto raw = c.frameMeta(0);
             iso = raw.iso;
             exposure = raw.exposureSeconds;
             neutral = raw.neutral;
