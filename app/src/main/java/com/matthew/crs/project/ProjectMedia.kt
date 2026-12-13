@@ -82,8 +82,54 @@ object ProjectMedia {
 
 /** One RapidRAW Vulkan engine for scheduled playback and full-resolution exports. */
 class ProjectFrameRenderer(private val context: Context, private val proxy: Boolean = false) : AutoCloseable {
+    // CPU decode-ahead: while the render thread grades frame N, a producer
+    // thread decodes+bins upcoming frames into free slots (RapidFrameSource).
+    // Requests coalesce through a tiny mailbox: the producer always works on
+    // the newest needed frame and skips indices the audio clock has passed,
+    // instead of decoding a FIFO of stale prefetches while the renderer starves.
+    private val decodeLock = Object()
+    private val decodeQueue = ArrayDeque<Pair<com.matthew.crs.rapidraw.RapidFrameSource, Int>>()
+    @Volatile private var decodeShutdown = false
+    @Volatile private var latestDueSourceFrame = -1
+    private val decodeThread = Thread({
+        while (!decodeShutdown) {
+            val (src, index) = synchronized(decodeLock) {
+                while (decodeQueue.isEmpty() && !decodeShutdown) runCatching { decodeLock.wait() }
+                if (decodeQueue.isEmpty()) null else decodeQueue.removeFirst()
+            } ?: break
+            if (index < latestDueSourceFrame || src !== source) continue
+            runCatching { src.decodeAhead(index) }
+        }
+    }, "CrawDecode").apply { isDaemon = true; start() }
+    private fun scheduleDecode(src: com.matthew.crs.rapidraw.RapidFrameSource, index: Int) {
+        synchronized(decodeLock) {
+            if (decodeQueue.none { it.first === src && it.second == index }) {
+                if (decodeQueue.size >= 4) decodeQueue.removeFirst()
+                decodeQueue.addLast(src to index)
+            }
+            decodeLock.notify()
+        }
+    }
+    private fun prefetchNext(project: SequenceProject, frame: Long, sample: VideoSample) {
+        val src = source ?: return
+        for (ahead in 1..2) {
+            val next = SequenceSchedule(project).videoAt(project.rate.time(frame + ahead)) ?: return
+            if (next.asset.id != sample.asset.id || next.sourceFrame != sample.sourceFrame + ahead) return
+            scheduleDecode(src, next.sourceFrame)
+        }
+    }
+    /** Decode-ahead by timeline frame (used with the audio due frame, which
+     *  runs ahead of the last rendered frame while catching up). */
+    fun prefetch(project: SequenceProject, frame: Long) {
+        val src = source ?: return
+        if (assetId == null) return
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return
+        if (sample.asset.id != assetId) return
+        latestDueSourceFrame = sample.sourceFrame
+        scheduleDecode(src, sample.sourceFrame)
+    }
     private var assetId: String? = null
-    private var source: com.matthew.crs.rapidraw.RapidFrameSource? = null
+    @Volatile private var source: com.matthew.crs.rapidraw.RapidFrameSource? = null
     private var compute: com.matthew.crs.rapidraw.RapidComputeSession? = null
     private var metadata: com.matthew.crs.rapidraw.RapidSourceMetadata? = null
     private var outputs = emptyArray<Bitmap>()
@@ -129,13 +175,18 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             compute = com.matthew.crs.rapidraw.RapidComputeSession(opened.width, opened.height)
             assetId = sample.asset.id
         }
-        metadata = source!!.upload(sample.sourceFrame, compute!!)
+        metadata = PipelineTiming.measure("preview.decode_upload") { source!!.upload(sample.sourceFrame, compute!!) }
     }
     /** What the monitor shows besides the saved grade; never part of an export. */
     data class View(val overlayMask: String? = null, val original: Boolean = false)
     private fun viewGrade(clip: SequenceClip, view: View) =
         if (view.original) com.matthew.crs.rapidraw.RapidDefaults.schema.defaults(clip.grade.grade().output) else clip.grade.grade()
+    private var renderCount = 0
     fun render(project: SequenceProject, frame: Long, view: View = View(), cacheable: Boolean = true): Bitmap {
+        if (PipelineTiming.enabled && ++renderCount % 30 == 0) {
+            android.util.Log.i("PipelineTiming", PipelineTiming.snapshot())
+            PipelineTiming.reset()
+        }
         val monitorScale = if (proxy) minOf(1.0, 1280.0 / maxOf(project.width, project.height)) else 1.0
         val monitorWidth = (project.width * monitorScale).toInt().coerceAtLeast(2)
         val monitorHeight = (project.height * monitorScale).toInt().coerceAtLeast(2)
@@ -153,9 +204,12 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         val bitmap = if (cached != null) { metadata = cached.metadata; cached.bitmap } else {
             prepare(sample)
             viewGrade(sample.clip, view).let { grade ->
-                compute!!.render(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) })
+                PipelineTiming.measure("preview.grade_readback") {
+                    compute!!.render(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) })
+                }
             }.also { if (cacheable) cacheFrame(key, it, metadata!!) }
         }
+        if (!cacheable && proxy) prefetchNext(project, frame, sample)
         // Fresh playback frames that already fit the monitor publish directly:
         // no Canvas scale and no extra copy. Ownership passes to Compose;
         // like publish() copies, these must never be recycled here.
@@ -170,7 +224,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             canvas.drawBitmap(bitmap, null, RectF((out.width-width)/2, (out.height-height)/2,
                 (out.width+width)/2, (out.height+height)/2), paint)
         } finally { if (cached == null && (!proxy || cache[key]?.bitmap !== bitmap)) bitmap.recycle() }
-        return publish(out)
+        return PipelineTiming.measure("preview.present") { publish(out) }
     }
     fun renderP010(project: SequenceProject, frame: Long, image: android.media.Image) {
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame))
@@ -204,7 +258,11 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     // Published bitmaps are deliberately not recycled here either (see
     // publish): Compose may still be drawing the last copy while the
     // screen tears down. Dropping references lets GC reclaim them.
-    override fun close() { closeSource(); cache.values.forEach { it.bitmap.recycle() }; cache.clear(); cacheBytes = 0; outputs = emptyArray() }
+    override fun close() {
+        decodeShutdown = true
+        synchronized(decodeLock) { decodeLock.notifyAll() }
+        closeSource(); cache.values.forEach { it.bitmap.recycle() }; cache.clear(); cacheBytes = 0; outputs = emptyArray()
+    }
 }
 
 object P010Output {

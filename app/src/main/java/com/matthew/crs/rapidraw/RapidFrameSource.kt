@@ -4,11 +4,23 @@ import android.content.Context
 import android.hardware.HardwareBuffer
 import android.net.Uri
 import com.matthew.crs.CrawClip
+import com.matthew.crs.FrameParams
 import java.io.Closeable
 
-/** CRAW decoding and DualGreen demosaic, followed by RapidRAW's camera calibration. */
+/** CRAW decoding and DualGreen demosaic, followed by RapidRAW's camera calibration.
+ *
+ * Decoding (CPU codec + binning into a slot blob) is split from GPU upload so
+ * playback can decode ahead: [decodeAhead] runs on a producer thread into a
+ * small ring of slots while the render thread grades the current frame.
+ * [upload] itself stays on the caller's thread and reuses a ready slot. */
 class RapidFrameSource private constructor(private val clip: CrawClip,private val span: Int,
-    private val blob: HardwareBuffer?,private val camera: HardwareBuffer?, private val frameWidth: Int, private val frameHeight: Int,private val ownsClip: Boolean): Closeable {
+    private val slots: List<Slot>, private val frameWidth: Int, private val frameHeight: Int,private val ownsClip: Boolean): Closeable {
+    class Slot(val buffer: HardwareBuffer) {
+        val lock = Any()
+        @Volatile var frameIndex = -1
+        var params: FrameParams? = null
+        var neutral: FloatArray? = null
+    }
     val info get()=clip.info
     val width get()=frameWidth
     val height get()=frameHeight
@@ -16,52 +28,86 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
     private var lastFrame=-1
     private var lastCompute: RapidComputeSession?=null
     private var lastMetadata: RapidSourceMetadata?=null
+
+    private fun decodeInto(slot: Slot,index: Int,threads: Int=0) {
+        slot.frameIndex=-1
+        if(info.rgb) {
+            slot.neutral=clip.decodeRgb(index,slot.buffer) ?: error("Cannot decode recorded RGB frame ${index+1}")
+            slot.params=null
+        } else {
+            val frame=clip.decodeToBlob(index,slot.buffer,span,threads) ?: error("Cannot decode frame ${index+1}")
+            require(frame.width==width && frame.height==height) { "Decoded Bayer dimensions differ from the source" }
+            slot.params=frame; slot.neutral=null
+        }
+        slot.frameIndex=index
+    }
+    private fun pickSlot(exclude: Int): Slot =
+        slots.firstOrNull { it.frameIndex!=lastFrame && it.frameIndex!=exclude } ?: slots.first { it.frameIndex!=exclude }
+    /** Decode [index] into a free slot if not already resident. Producer-thread safe. */
+    fun decodeAhead(index: Int) {
+        if(index !in 0 until info.frames) return
+        val slot=synchronized(this) {
+            if(lastFrame==index || slots.any { it.frameIndex==index }) return
+            pickSlot(index)
+        }
+        // Producer decodes with spare cores only, leaving compute for the render thread.
+        val threads=maxOf(1,Runtime.getRuntime().availableProcessors()-2)
+        synchronized(slot.lock) { if(slot.frameIndex!=index) decodeInto(slot,index,threads) }
+    }
     @Synchronized fun upload(index: Int,compute: RapidComputeSession): RapidSourceMetadata {
         require(index in 0 until info.frames)
         if(lastFrame==index && lastCompute===compute) return lastMetadata!!
+        val slot=slots.firstOrNull { it.frameIndex==index } ?: pickSlot(index)
         val a=matrices.second.map { it.toFloat() }.toFloatArray()
         val d65=matrices.first.map { it.toFloat() }.toFloatArray()
-        val metadata=if(info.rgb) {
-            val neutral=clip.decodeRgb(index,camera!!) ?: error("Cannot decode recorded RGB frame ${index+1}")
-            compute.uploadCameraFrame(camera,a,d65,neutral)
-        } else {
-            val frame=clip.decodeToBlob(index,blob!!,span) ?: error("Cannot decode frame ${index+1}")
-            require(frame.width==width && frame.height==height) { "Decoded Bayer dimensions differ from the source" }
-            val channels=when(frame.cfa) {
-                0 -> intArrayOf(0,1,2,3)
-                1 -> intArrayOf(1,0,3,2)
-                2 -> intArrayOf(2,3,0,1)
-                3 -> intArrayOf(3,2,1,0)
-                else -> error("Unknown Bayer phase")
+        val metadata=synchronized(slot.lock) {
+            if(slot.frameIndex!=index) decodeInto(slot,index)
+            if(info.rgb) {
+                compute.uploadCameraFrame(slot.buffer,a,d65,slot.neutral!!)
+            } else {
+                val frame=slot.params!!
+                val channels=when(frame.cfa) {
+                    0 -> intArrayOf(0,1,2,3)
+                    1 -> intArrayOf(1,0,3,2)
+                    2 -> intArrayOf(2,3,0,1)
+                    3 -> intArrayOf(3,2,1,0)
+                    else -> error("Unknown Bayer phase")
+                }
+                compute.uploadBayerFrame(slot.buffer,channels,frame.black,frame.white,a,d65,frame.neutral)
             }
-            compute.uploadBayerFrame(blob,channels,frame.black,frame.white,a,d65,frame.neutral)
         }
         lastFrame=index; lastCompute=compute; lastMetadata=metadata.copy(coordinateScale=width.toFloat()/info.width); return lastMetadata!!
     }
-    override fun close() { camera?.close(); blob?.close(); if(ownsClip) clip.close() }
+    override fun close() { slots.forEach { it.buffer.close() }; if(ownsClip) clip.close() }
     companion object {
         fun open(context: Context,uri: Uri,proxy: Boolean=true): RapidFrameSource {
             val clip=CrawClip.open(context,uri) ?: error("Cannot open source: $uri")
             return fromClip(clip,proxy,true)
         }
         internal fun fromClip(clip: CrawClip,proxy: Boolean,ownsClip: Boolean): RapidFrameSource {
-            var blob: HardwareBuffer?=null; var camera: HardwareBuffer?=null
+            val slots=mutableListOf<Slot>()
             try {
                 // Proxy binning span: smallest same-colour block keeping the
-                // long edge at most 1280px (the monitor cap), so grading runs
-                // on far fewer pixels. 0 = full size.
-                val span=if(!proxy) 0 else listOf(4,6,8,10,12,16).firstOrNull { maxOf(clip.info.width,clip.info.height)/it*2<=1280 } ?: 16
+                // long edge at most 960px, so grading runs on far fewer pixels
+                // (the monitor caps at 1280; preview trades softness for frame
+                // rate, stills keep full coordinate mapping via the scale).
+                // 0 = full size (single slot, no prefetch).
+                val span=if(!proxy) 0 else listOf(4,6,8,10,12,16,20).firstOrNull { maxOf(clip.info.width,clip.info.height)/it*2<=960 } ?: 20
                 val width=if(span==0) clip.info.width and -2 else clip.info.width/span*2
                 val height=if(span==0) clip.info.height and -2 else clip.info.height/span*2
                 require(width>0 && height>0)
-                if(!clip.info.rgb) {
-                    // BLOB width is in bytes: exactly the decoded output size.
-                    blob=HardwareBuffer.create(Math.multiplyExact(Math.multiplyExact(width,height),2),1,0x21,1,
+                val count=if(span==0) 1 else 3
+                repeat(count) {
+                    val buffer=if(!clip.info.rgb) {
+                        // BLOB width is in bytes: exactly the decoded output size.
+                        HardwareBuffer.create(Math.multiplyExact(Math.multiplyExact(width,height),2),1,0x21,1,
+                            HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
+                    } else HardwareBuffer.create(width,height,HardwareBuffer.RGBA_FP16,1,
                         HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
-                } else camera=HardwareBuffer.create(width,height,HardwareBuffer.RGBA_FP16,1,
-                    HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
-                return RapidFrameSource(clip,span,blob,camera,width,height,ownsClip)
-            } catch(failure: Throwable) { camera?.close(); blob?.close(); if(ownsClip) clip.close(); throw failure }
+                    slots+=Slot(buffer)
+                }
+                return RapidFrameSource(clip,span,slots,width,height,ownsClip)
+            } catch(failure: Throwable) { slots.forEach { it.buffer.close() }; if(ownsClip) clip.close(); throw failure }
         }
     }
 }

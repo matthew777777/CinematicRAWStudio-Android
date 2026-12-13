@@ -90,9 +90,20 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
             try {
                 onProgress(0.1f)
                 RapidComputeSession(64, 64).use { compute ->
-                    onProgress(0.5f)
+                    onProgress(0.4f)
+                    // Compile DualGreen + calibration pipelines too (first real
+                    // Bayer upload otherwise stalls on them for seconds).
+                    val blob = android.hardware.HardwareBuffer.create(64 * 64 * 2, 1, 0x21, 1,
+                        android.hardware.HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
+                    try {
+                        val identity = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+                        val metadata = compute.uploadBayerFrame(blob, intArrayOf(0, 1, 2, 3),
+                            floatArrayOf(0f, 0f, 0f, 0f), 65535f, identity, identity, floatArrayOf(1f, 1f, 1f))
+                        compute.render(RapidDefaults.schema.defaults(), metadata).recycle()
+                    } finally { blob.close() }
+                    onProgress(0.7f)
                     compute.uploadLinearFrame(chart(64, 64), true)
-                    onProgress(0.65f)
+                    onProgress(0.85f)
                     compute.render(RapidDefaults.schema.defaults(), RapidSourceMetadata(true, 6504.0, 0.0)).recycle()
                 }
             } catch (failure: Throwable) {
