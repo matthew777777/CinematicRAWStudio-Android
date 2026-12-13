@@ -80,6 +80,9 @@ class MainActivity : ComponentActivity() {
             tabRequest.value = intent?.getStringExtra(EXTRA_TAB)
         }
         getExternalFilesDir(null)  // app storage for proxies and exports (created on first launch)
+        // Opt-in stage diagnostics for adb profiling (--ez crs_timing true).
+        PipelineTiming.enabled = intent?.getBooleanExtra("crs_timing", false) == true
+        if (PipelineTiming.enabled) android.util.Log.i("PipelineTiming", "enabled=true")
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),

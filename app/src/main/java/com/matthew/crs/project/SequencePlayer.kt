@@ -115,6 +115,8 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                     if (time >= project.durationUs) break
                     val due = project.rate.frame(time).coerceAtMost(project.frameCount - 1)
                     if (due != last) {
+                        renderer.prefetch(project, due + 1)
+                        renderer.prefetch(project, due + 2)
                         val rendered = renderer.render(project, due, shown, cacheable = false)
                         if (generation.get() != token) break
                         frame = rendered; index = due; last = due; busy = false
@@ -154,14 +156,20 @@ private class SequenceSound(private val context: Context, private val project: S
     private var thread: Thread? = null
     private val stamp = AudioTimestamp()
     @Volatile private var queued = 0L
+    // Monotonic latch: once the mixer thread releases the track at the end,
+    // the live reading falls back to startUs; without latching, the play
+    // loop would jump back to frame 0 and wedge there with playing=true.
+    @Volatile private var peakUs = startUs
     val positionUs: Long get() {
-        val output = track ?: return startUs
-        return runCatching {
+        val output = track
+        val computed = if (output == null) peakUs else runCatching {
             val frames = if (output.getTimestamp(stamp) && stamp.framePosition > 0) {
                 minOf(queued, stamp.framePosition + ((System.nanoTime() - stamp.nanoTime) * 48000 / 1_000_000_000L).coerceAtLeast(0))
             } else output.playbackHeadPosition.toLong() and 0xffffffffL
             startUs + frames * 1_000_000L / 48000
-        }.getOrDefault(startUs)
+        }.getOrDefault(peakUs)
+        if (computed > peakUs) peakUs = computed
+        return peakUs
     }
     fun start() {
         running = true
