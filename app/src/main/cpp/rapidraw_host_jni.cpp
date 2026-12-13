@@ -10,6 +10,8 @@
 #include "p010_output.h"
 #include <android/hardware_buffer.h>
 #include <android/hardware_buffer_jni.h>
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
 
 extern "C" size_t crs_rapidraw_parameter_size();
 extern "C" int32_t crs_rapidraw_set_output(uint8_t*, size_t, uint32_t);
@@ -21,6 +23,10 @@ extern "C" int32_t crs_rapidraw_upload(void*, const uint16_t*, size_t, uint32_t)
 extern "C" int32_t crs_rapidraw_render8(const void*,const uint8_t*,size_t,uint8_t*,size_t);
 extern "C" size_t crs_rapidraw_last_error(uint8_t*,size_t);
 extern "C" int32_t crs_rapidraw_upload_camera(void*,const uint16_t*,size_t,const float*,const float*,const float*,double*);
+extern "C" int32_t crs_rapidraw_attach_surface(void*,void*);
+extern "C" void crs_rapidraw_detach_surface(void*);
+extern "C" void crs_rapidraw_set_surface_size(void*,uint32_t,uint32_t);
+extern "C" int32_t crs_rapidraw_render_surface(const void*,const uint8_t*,size_t);
 
 static void renderError(JNIEnv* env) {
     std::vector<uint8_t> bytes(4096);
@@ -95,6 +101,33 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRender(JNIEnv* env,jclas
     if(code!=0){AndroidBitmap_unlockPixels(env,bitmap);renderError(env);return;}
     for(uint32_t y=0;y<info.height;++y) std::memcpy(static_cast<uint8_t*>(pixels)+size_t(y)*info.stride,output.data()+size_t(y)*info.width*4,size_t(info.width)*4);
     AndroidBitmap_unlockPixels(env,bitmap);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeAttachSurface(JNIEnv* env,jclass,jlong handle,jobject surface) {
+    auto* window = ANativeWindow_fromSurface(env, surface);
+    if (!window) { renderError(env); return 0; }
+    if (crs_rapidraw_attach_surface(reinterpret_cast<void*>(handle), window) != 1) {
+        ANativeWindow_release(window); renderError(env); return 0;
+    }
+    return 1;
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeDetachSurface(JNIEnv*,jclass,jlong handle) {
+    crs_rapidraw_detach_surface(reinterpret_cast<void*>(handle));
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeSetSurfaceSize(JNIEnv*,jclass,jlong handle,jint width,jint height) {
+    if (width > 0 && height > 0) crs_rapidraw_set_surface_size(reinterpret_cast<void*>(handle), static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRenderSurface(JNIEnv* env,jclass,jlong handle,jobject parameters) {
+    auto* bytes=static_cast<uint8_t*>(env->GetDirectBufferAddress(parameters));
+    const auto capacity=env->GetDirectBufferCapacity(parameters);
+    if (!bytes || capacity < 0) { renderError(env); return 0; }
+    const int code = crs_rapidraw_render_surface(reinterpret_cast<void*>(handle), bytes, static_cast<size_t>(capacity));
+    if (code < 0) { renderError(env); return 0; }
+    return code;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL

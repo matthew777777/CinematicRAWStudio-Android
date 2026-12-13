@@ -65,6 +65,19 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
     }
     /** Reference colour for a colour or luminance mask at a pixel of the uploaded frame. */
     @Synchronized fun pick(x: Int,y: Int): FloatArray { check(handle!=0L); return nativePick(handle,x,y) }
+    /** Attach a presentation surface (takes its own ANativeWindow reference). */
+    @Synchronized fun attachSurface(surface: android.view.Surface): Boolean {
+        check(handle!=0L); return nativeAttachSurface(handle,surface)==1
+    }
+    @Synchronized fun detachSurface() { if(handle!=0L) nativeDetachSurface(handle) }
+    @Synchronized fun setSurfaceSize(width: Int,height: Int) {
+        if(handle!=0L && width>0 && height>0) nativeSetSurfaceSize(handle,width,height)
+    }
+    /** Grade and present to the attached surface. False = no usable surface now. */
+    @Synchronized fun renderSurface(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): Boolean {
+        val packed=parameters(grade,metadata,overlay)
+        return nativeRenderSurface(handle,packed)==1
+    }
     @Synchronized fun writeP010(grade: RapidRawGrade,metadata: RapidSourceMetadata,image: android.media.Image,outputWidth: Int,outputHeight: Int) {
         val packed=parameters(grade,metadata)
         require(outputWidth%2==0 && outputHeight%2==0 && image.width>=outputWidth && image.height>=outputHeight)
@@ -128,5 +141,9 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         @JvmStatic private external fun nativeUploadCamera(handle: Long,source: HardwareBuffer,a: FloatArray,d65: FloatArray,neutral: FloatArray): DoubleArray
         @JvmStatic private external fun nativeRender(handle: Long,parameters: ByteBuffer,bitmap: Bitmap)
         @JvmStatic private external fun nativeP010(handle: Long,parameters: ByteBuffer,image: android.media.Image,outputWidth: Int,outputHeight: Int)
+        @JvmStatic private external fun nativeAttachSurface(handle: Long,surface: android.view.Surface): Int
+        @JvmStatic private external fun nativeDetachSurface(handle: Long)
+        @JvmStatic private external fun nativeSetSurfaceSize(handle: Long,width: Int,height: Int)
+        @JvmStatic private external fun nativeRenderSurface(handle: Long,parameters: ByteBuffer): Int
     }
 }

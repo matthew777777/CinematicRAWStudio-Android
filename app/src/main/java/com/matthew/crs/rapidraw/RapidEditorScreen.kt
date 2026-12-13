@@ -2,6 +2,8 @@
 package com.matthew.crs.rapidraw
 
 import android.net.Uri
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -17,6 +19,7 @@ import com.matthew.crs.PreviewScopes
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.matthew.crs.SettingsClipboard
@@ -115,8 +118,32 @@ import kotlinx.coroutines.*
                 val preview: @Composable () -> Unit = {
                     Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
                         Box(Modifier.weight(1f).fillMaxWidth().background(androidx.compose.ui.graphics.Color.Black),contentAlignment=Alignment.Center) {
+                            if (SurfacePreview.enabled) {
+                                val updatedPlayer by rememberUpdatedState(player)
+                                val holderState = remember { mutableStateOf<SurfaceHolder?>(null) }
+                                AndroidView(factory = { ctx -> SurfaceView(ctx).apply {
+                                    holder.addCallback(object : SurfaceHolder.Callback {
+                                        override fun surfaceCreated(holder: SurfaceHolder) { holderState.value = holder }
+                                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { updatedPlayer?.surfaceSize(width, height) }
+                                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                            if (holderState.value === holder) holderState.value = null
+                                            updatedPlayer?.detachSurface()
+                                        }
+                                    })
+                                } }, modifier = Modifier.fillMaxSize())
+                                LaunchedEffect(player, holderState.value) {
+                                    val p = player; val h = holderState.value
+                                    if (p != null && h != null) {
+                                        p.attachSurface(h.surface)
+                                        p.surfaceSize(h.surfaceFrame.width(), h.surfaceFrame.height())
+                                    }
+                                }
+                                DisposableEffect(player) { onDispose { player?.detachSurface() } }
+                            }
                             val shown=player?.frame ?: chart
-                            shown?.let { Image(it.asImageBitmap(),"Graded frame",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
+                            if (player?.surfaceActive != true || player?.playing != true) {
+                                shown?.let { Image(it.asImageBitmap(),"Graded frame",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
+                            }
                             if(shown!=null && asset!=null && tools.section==RapidSection.Masks && player?.playing==false) RapidMaskCanvas(tools,grade,asset.width,asset.height,shown.width,shown.height,::change)
                             PreviewScopes { player?.frame ?: chart }
                             if(shown==null && error==null) CircularProgressIndicator()

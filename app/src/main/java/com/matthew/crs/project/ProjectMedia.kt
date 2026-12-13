@@ -131,6 +131,29 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     private var assetId: String? = null
     @Volatile private var source: com.matthew.crs.rapidraw.RapidFrameSource? = null
     private var compute: com.matthew.crs.rapidraw.RapidComputeSession? = null
+    // Surface presentation (prototype, SurfacePreview flag): pending until the
+    // session exists, then attached; falls back to Bitmaps on any failure.
+    @Volatile private var pendingSurface: android.view.Surface? = null
+    @Volatile private var surfaceSize: Pair<Int, Int>? = null
+    @Volatile var surfaceAttached = false
+        private set
+    fun attachSurface(surface: android.view.Surface) {
+        pendingSurface = surface
+        val session = compute ?: return
+        surfaceAttached = runCatching { session.attachSurface(surface) }.getOrDefault(false)
+        if (surfaceAttached) surfaceSize?.let { session.setSurfaceSize(it.first, it.second) }
+    }
+    fun detachSurface() {
+        pendingSurface = null
+        runCatching { compute?.detachSurface() }
+        surfaceAttached = false
+    }
+    fun setSurfaceSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        surfaceSize = width to height
+        runCatching { compute?.setSurfaceSize(width, height) }
+    }
+    fun hasSurface(): Boolean = pendingSurface != null
     private var metadata: com.matthew.crs.rapidraw.RapidSourceMetadata? = null
     private var outputs = emptyArray<Bitmap>()
     private var next = 0
@@ -172,8 +195,13 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             closeSource()
             val opened = com.matthew.crs.rapidraw.RapidFrameSource.open(context, Uri.parse(sample.asset.uri), proxy)
             source = opened
-            compute = com.matthew.crs.rapidraw.RapidComputeSession(opened.width, opened.height)
+            val created = com.matthew.crs.rapidraw.RapidComputeSession(opened.width, opened.height)
+            compute = created
             assetId = sample.asset.id
+            pendingSurface?.let { pending ->
+                surfaceAttached = runCatching { created.attachSurface(pending) }.getOrDefault(false)
+                if (surfaceAttached) surfaceSize?.let { created.setSurfaceSize(it.first, it.second) }
+            }
         }
         metadata = PipelineTiming.measure("preview.decode_upload") { source!!.upload(sample.sourceFrame, compute!!) }
     }
@@ -226,6 +254,30 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         } finally { if (cached == null && (!proxy || cache[key]?.bitmap !== bitmap)) bitmap.recycle() }
         return PipelineTiming.measure("preview.present") { publish(out) }
     }
+    /** Grade and present directly to the attached surface. False = no usable
+     *  surface right now; callers fall back to the Bitmap path. */
+    fun renderSurface(project: SequenceProject, frame: Long, view: View = View()): Boolean {
+        if (PipelineTiming.enabled && ++renderCount % 30 == 0) {
+            android.util.Log.i("PipelineTiming", PipelineTiming.snapshot())
+            PipelineTiming.reset()
+        }
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return false
+        check(sample.clip.legacyGrade == null) { "Reset this clip's legacy grade before rendering" }
+        prepare(sample)
+        if (!surfaceAttached) {
+            val pending = pendingSurface ?: return false
+            surfaceAttached = runCatching { compute!!.attachSurface(pending) }.getOrDefault(false)
+            if (surfaceAttached) surfaceSize?.let { compute!!.setSurfaceSize(it.first, it.second) }
+            if (!surfaceAttached) return false
+        }
+        val grade = viewGrade(sample.clip, view)
+        return PipelineTiming.measure("preview.grade_surface") {
+            runCatching {
+                compute!!.renderSurface(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) })
+            }.getOrElse { android.util.Log.w("ProjectFrameRenderer", "Surface render failed", it); false }
+        }
+    }
+
     fun renderP010(project: SequenceProject, frame: Long, image: android.media.Image) {
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame))
         if (sample == null) {
@@ -251,6 +303,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     }
     val asShotKelvin: Double? get() = metadata?.asShotTemperature
     private fun closeSource() {
+        runCatching { compute?.detachSurface() }; surfaceAttached = false
         compute?.close(); compute = null
         source?.close(); source = null
         metadata = null; assetId = null

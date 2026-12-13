@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.matthew.crs.project.ExportQueue
 import com.matthew.crs.rapidraw.RapidComputeSession
+import com.matthew.crs.rapidraw.SurfacePreview
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        SurfacePreview.enabled = intent.getBooleanExtra("crs_surface", SurfacePreview.enabled)
         intent.data?.let { viewRequest.value = it.toString() }
         intent.getStringExtra(EXTRA_TAB)?.let { tabRequest.value = it }
     }
@@ -82,6 +84,7 @@ class MainActivity : ComponentActivity() {
         getExternalFilesDir(null)  // app storage for proxies and exports (created on first launch)
         // Opt-in stage diagnostics for adb profiling (--ez crs_timing true).
         PipelineTiming.enabled = intent?.getBooleanExtra("crs_timing", false) == true
+        SurfacePreview.enabled = intent?.getBooleanExtra("crs_surface", false) == true
         if (PipelineTiming.enabled) android.util.Log.i("PipelineTiming", "enabled=true")
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(

@@ -45,6 +45,11 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
     @Volatile private var sound: SequenceSound? = null
     @Volatile private var closed = false
     var frame by mutableStateOf<Bitmap?>(null); private set
+    /** True while playback presents through the SurfaceView (prototype flag). */
+    var surfaceActive by mutableStateOf(false); private set
+    fun attachSurface(surface: android.view.Surface) { renderer.attachSurface(surface) }
+    fun detachSurface() { renderer.detachSurface(); surfaceActive = false }
+    fun surfaceSize(width: Int, height: Int) { renderer.setSurfaceSize(width, height) }
     var index by mutableLongStateOf(0); private set
     var playing by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
@@ -117,10 +122,17 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                     if (due != last) {
                         renderer.prefetch(project, due + 1)
                         renderer.prefetch(project, due + 2)
-                        val rendered = renderer.render(project, due, shown, cacheable = false)
-                        if (generation.get() != token) break
-                        frame = rendered; index = due; last = due; busy = false
-                        asShotKelvin = renderer.asShotKelvin
+                        if (com.matthew.crs.rapidraw.SurfacePreview.enabled && renderer.renderSurface(project, due, shown)) {
+                            if (generation.get() != token) break
+                            surfaceActive = true; index = due; last = due; busy = false
+                            asShotKelvin = renderer.asShotKelvin
+                        } else {
+                            surfaceActive = false
+                            val rendered = renderer.render(project, due, shown, cacheable = false)
+                            if (generation.get() != token) break
+                            frame = rendered; index = due; last = due; busy = false
+                            asShotKelvin = renderer.asShotKelvin
+                        }
                     } else Thread.sleep(2)
                 }
             } catch (failure: Exception) { if (generation.get() == token) error = failure.message ?: "Sequence playback failed" }
