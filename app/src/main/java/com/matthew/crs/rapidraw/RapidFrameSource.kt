@@ -25,6 +25,8 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
     }
     @Volatile private var decoding: Slot? = null
     @Volatile private var decodingIndex = -1
+    @Volatile private var closedFlag = false
+    private var activeDecodes = 0
     val info get()=clip.info
     val width get()=frameWidth
     val height get()=frameHeight
@@ -59,19 +61,24 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
     fun decodeAhead(index: Int) {
         if(index !in 0 until info.frames) return
         val slot=synchronized(this) {
-            if(lastFrame==index || slots.any { it.frameIndex==index }) return
+            if(closedFlag || lastFrame==index || slots.any { it.frameIndex==index }) return
+            activeDecodes++
             pickSlot(index)
         }
-        if(!slot.lock.tryLock()) return
-        decoding=slot; decodingIndex=index
         try {
-            // Producer on big cores only (4): all-core decode drags on little
-            // cores and contends with the render thread (measured on device).
-            val threads=minOf(4,Runtime.getRuntime().availableProcessors())
-            if(slot.frameIndex!=index) decodeInto(slot,index,threads)
+            if(!slot.lock.tryLock()) return
+            decoding=slot; decodingIndex=index
+            try {
+                // Producer on big cores only (4): all-core decode drags on little
+                // cores and contends with the render thread (measured on device).
+                val threads=minOf(4,Runtime.getRuntime().availableProcessors())
+                if(slot.frameIndex!=index) decodeInto(slot,index,threads)
+            } finally {
+                decoding=null; decodingIndex=-1
+                slot.lock.unlock()
+            }
         } finally {
-            decoding=null; decodingIndex=-1
-            slot.lock.unlock()
+            synchronized(this) { activeDecodes--; (this as java.lang.Object).notifyAll() }
         }
     }
     @Synchronized fun upload(index: Int,compute: RapidComputeSession): RapidSourceMetadata {
@@ -107,7 +114,16 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
         } finally { slot.lock.unlock() }
         lastFrame=index; lastCompute=compute; lastMetadata=metadata.copy(coordinateScale=width.toFloat()/info.width); return lastMetadata!!
     }
-    override fun close() { slots.forEach { it.buffer.close() }; if(ownsClip) clip.close() }
+    override fun close() {
+        // Drain in-flight producer decodes before closing slots/clip: the
+        // native decoder reads the mmap'd source, so closing mid-decode is
+        // a use-after-free (observed SIGSEGV in CrawDecode on exit).
+        synchronized(this) {
+            closedFlag=true
+            while(activeDecodes>0) runCatching { (this as java.lang.Object).wait() }
+        }
+        slots.forEach { it.buffer.close() }; if(ownsClip) clip.close()
+    }
     companion object {
         fun open(context: Context,uri: Uri,proxy: Boolean=true): RapidFrameSource {
             val clip=CrawClip.open(context,uri) ?: error("Cannot open source: $uri")

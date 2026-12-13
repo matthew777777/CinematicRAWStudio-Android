@@ -114,6 +114,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
             try {
                 audio.start()
                 var last = -1L
+                var surfaced = 0
                 while (!closed && generation.get() == token) {
                     audio.failure?.let { throw IllegalStateException(it) }
                     val time = audio.positionUs
@@ -127,6 +128,13 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                             if (generation.get() != token) break
                             surfaceActive = true; index = due; last = due; busy = false
                             asShotKelvin = renderer.asShotKelvin
+                            // Periodically also render a Bitmap so scopes (which
+                            // read pixels) track the surface playback at ~2 Hz.
+                            // It is not displayed while the surface is presenting.
+                            if (++surfaced % 15 == 0) {
+                                runCatching { renderer.render(project, due, shown, cacheable = false) }
+                                    .onSuccess { if (generation.get() == token) frame = it }
+                            }
                         } else {
                             surfaceActive = false
                             val rendered = renderer.render(project, due, shown, cacheable = false)

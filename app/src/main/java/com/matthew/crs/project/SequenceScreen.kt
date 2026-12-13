@@ -7,6 +7,8 @@ import com.matthew.crs.rapidraw.*
 
 import android.content.Intent
 import android.net.Uri
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -27,6 +29,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -170,8 +173,30 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
             @Composable fun Monitor(modifier: Modifier) {
                 Column(modifier) {
                     Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF070809)), contentAlignment = Alignment.Center) {
+                        if (SurfacePreview.enabled) {
+                            val updatedPlayer by rememberUpdatedState(s.player)
+                            val holderState = remember { mutableStateOf<SurfaceHolder?>(null) }
+                            AndroidView(factory = { ctx -> SurfaceView(ctx).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) { holderState.value = holder }
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { updatedPlayer.surfaceSize(width, height) }
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        if (holderState.value === holder) holderState.value = null
+                                        updatedPlayer.detachSurface()
+                                    }
+                                })
+                            } }, modifier = Modifier.fillMaxSize().padding(4.dp))
+                            LaunchedEffect(s.player, holderState.value) {
+                                val h = holderState.value
+                                if (h != null) {
+                                    s.player.attachSurface(h.surface)
+                                    s.player.surfaceSize(h.surfaceFrame.width(), h.surfaceFrame.height())
+                                }
+                            }
+                            DisposableEffect(s.player) { onDispose { s.player.detachSurface() } }
+                        }
                         val bitmap = s.player.frame
-                        if (bitmap != null) key(bitmap, s.player.index) { Image(bitmap.asImageBitmap(), "Sequence preview, frame ${s.player.index + 1}", Modifier.fillMaxSize().padding(4.dp), contentScale = ContentScale.Fit) }
+                        if (bitmap != null && !(s.player.surfaceActive && s.player.playing)) key(bitmap, s.player.index) { Image(bitmap.asImageBitmap(), "Sequence preview, frame ${s.player.index + 1}", Modifier.fillMaxSize().padding(4.dp), contentScale = ContentScale.Fit) }
                         if (bitmap != null && graded != null && gradedValue != null && grading.section == RapidSection.Masks && !s.player.playing && !ExportQueue.running) p.asset(graded.assetId).let { asset ->
                             Box(Modifier.fillMaxSize().padding(4.dp)) { CompositionLocalProvider(LocalRapidEditGesture provides remember(s) { RapidEditGesture(s::beginGesture, s::endGesture) }) { RapidMaskCanvas(grading, gradedValue, asset.width, asset.height, bitmap.width, bitmap.height) { setGrade(graded.id, it) } } }
                         }

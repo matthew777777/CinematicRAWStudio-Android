@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
         getExternalFilesDir(null)  // app storage for proxies and exports (created on first launch)
         // Opt-in stage diagnostics for adb profiling (--ez crs_timing true).
         PipelineTiming.enabled = intent?.getBooleanExtra("crs_timing", false) == true
-        SurfacePreview.enabled = intent?.getBooleanExtra("crs_surface", false) == true
+        SurfacePreview.enabled = intent?.getBooleanExtra("crs_surface", true) != false
         if (PipelineTiming.enabled) android.util.Log.i("PipelineTiming", "enabled=true")
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(

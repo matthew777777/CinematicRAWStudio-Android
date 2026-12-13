@@ -341,6 +341,11 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     pub fn attach_surface(&self, window: *mut std::ffi::c_void) -> Result<(), String> {
         if window.is_null() { return Err("Invalid surface window".into()); }
         let _error_scopes = error_scope_lock();
+        // Drop any existing surface FIRST: creating a second VkSurface for a
+        // window still in use aborts inside wgpu-hal (rotation recreates the
+        // SurfaceView surface while the old one may not be detached yet).
+        let mut guard = self.surface.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(old) = guard.take() { drop(old.surface); release_window(old.window); }
         let surface = unsafe { self.context.instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
             raw_display_handle: Some(wgpu::rwh::RawDisplayHandle::Android(wgpu::rwh::AndroidDisplayHandle::new())),
             raw_window_handle: wgpu::rwh::RawWindowHandle::AndroidNdk(
@@ -360,8 +365,6 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         let config = wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format,
             width: 1, height: 1, desired_maximum_frame_latency: 2, present_mode,
             alpha_mode: wgpu::CompositeAlphaMode::Auto, view_formats: vec![] };
-        let mut guard = self.surface.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(old) = guard.take() { drop(old.surface); release_window(old.window); }
         *guard = Some(SurfaceState { surface, config, desired: (0, 0), pipeline, bind_layout, uniforms, swap_rb, linearize, window });
         Ok(())
     }
