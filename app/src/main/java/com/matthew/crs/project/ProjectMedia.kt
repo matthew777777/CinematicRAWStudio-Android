@@ -125,8 +125,13 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         if (assetId == null) return
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return
         if (sample.asset.id != assetId) return
-        latestDueSourceFrame = sample.sourceFrame
         scheduleDecode(src, sample.sourceFrame)
+    }
+    /** The audio due frame: producer skips queued indices below this. */
+    fun noteDue(project: SequenceProject, frame: Long) {
+        if (assetId == null) return
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return
+        if (sample.asset.id == assetId) latestDueSourceFrame = sample.sourceFrame
     }
     private var assetId: String? = null
     @Volatile private var source: com.matthew.crs.rapidraw.RapidFrameSource? = null

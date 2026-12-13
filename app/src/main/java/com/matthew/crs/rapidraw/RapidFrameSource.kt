@@ -5,7 +5,9 @@ import android.hardware.HardwareBuffer
 import android.net.Uri
 import com.matthew.crs.CrawClip
 import com.matthew.crs.FrameParams
+import com.matthew.crs.PipelineTiming
 import java.io.Closeable
+import java.util.concurrent.locks.ReentrantLock
 
 /** CRAW decoding and DualGreen demosaic, followed by RapidRAW's camera calibration.
  *
@@ -16,11 +18,13 @@ import java.io.Closeable
 class RapidFrameSource private constructor(private val clip: CrawClip,private val span: Int,
     private val slots: List<Slot>, private val frameWidth: Int, private val frameHeight: Int,private val ownsClip: Boolean): Closeable {
     class Slot(val buffer: HardwareBuffer) {
-        val lock = Any()
+        val lock = ReentrantLock()
         @Volatile var frameIndex = -1
         var params: FrameParams? = null
         var neutral: FloatArray? = null
     }
+    @Volatile private var decoding: Slot? = null
+    @Volatile private var decodingIndex = -1
     val info get()=clip.info
     val width get()=frameWidth
     val height get()=frameHeight
@@ -41,8 +45,16 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
         }
         slot.frameIndex=index
     }
-    private fun pickSlot(exclude: Int): Slot =
-        slots.firstOrNull { it.frameIndex!=lastFrame && it.frameIndex!=exclude } ?: slots.first { it.frameIndex!=exclude }
+    private fun pickSlot(exclude: Int): Slot {
+        // Eviction order: empty slots, then already-passed frames, then the
+        // oldest frame — never a ready future slot the renderer needs next,
+        // and never the slot currently being decoded or last uploaded.
+        val usable = slots.filter { it!==decoding && it.frameIndex!=exclude }
+        return usable.firstOrNull { it.frameIndex<0 }
+            ?: usable.firstOrNull { it.frameIndex!=lastFrame && it.frameIndex in 0 until exclude }
+            ?: usable.minByOrNull { if (it.frameIndex==lastFrame) Int.MAX_VALUE else it.frameIndex }
+            ?: slots.first { it.frameIndex!=exclude }
+    }
     /** Decode [index] into a free slot if not already resident. Producer-thread safe. */
     fun decodeAhead(index: Int) {
         if(index !in 0 until info.frames) return
@@ -50,32 +62,49 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
             if(lastFrame==index || slots.any { it.frameIndex==index }) return
             pickSlot(index)
         }
-        // Producer decodes with spare cores only, leaving compute for the render thread.
-        val threads=maxOf(1,Runtime.getRuntime().availableProcessors()-2)
-        synchronized(slot.lock) { if(slot.frameIndex!=index) decodeInto(slot,index,threads) }
+        if(!slot.lock.tryLock()) return
+        decoding=slot; decodingIndex=index
+        try {
+            // Producer on big cores only (4): all-core decode drags on little
+            // cores and contends with the render thread (measured on device).
+            val threads=minOf(4,Runtime.getRuntime().availableProcessors())
+            if(slot.frameIndex!=index) decodeInto(slot,index,threads)
+        } finally {
+            decoding=null; decodingIndex=-1
+            slot.lock.unlock()
+        }
     }
     @Synchronized fun upload(index: Int,compute: RapidComputeSession): RapidSourceMetadata {
         require(index in 0 until info.frames)
         if(lastFrame==index && lastCompute===compute) return lastMetadata!!
-        val slot=slots.firstOrNull { it.frameIndex==index } ?: pickSlot(index)
+        // Prefer a ready slot; otherwise wait for the producer's in-flight
+        // decode of this frame instead of duplicating it on this thread.
+        val ready=slots.firstOrNull { it.frameIndex==index }
+        val slot: Slot = ready
+            ?: ((if(decodingIndex==index) decoding else null) ?: pickSlot(index))
         val a=matrices.second.map { it.toFloat() }.toFloatArray()
         val d65=matrices.first.map { it.toFloat() }.toFloatArray()
-        val metadata=synchronized(slot.lock) {
+        val lockStart=System.nanoTime()
+        slot.lock.lock()
+        PipelineTiming.record("preview.slot_wait",System.nanoTime()-lockStart)
+        val metadata=try {
             if(slot.frameIndex!=index) decodeInto(slot,index)
-            if(info.rgb) {
-                compute.uploadCameraFrame(slot.buffer,a,d65,slot.neutral!!)
-            } else {
-                val frame=slot.params!!
-                val channels=when(frame.cfa) {
-                    0 -> intArrayOf(0,1,2,3)
-                    1 -> intArrayOf(1,0,3,2)
-                    2 -> intArrayOf(2,3,0,1)
-                    3 -> intArrayOf(3,2,1,0)
-                    else -> error("Unknown Bayer phase")
+            PipelineTiming.measure("preview.upload_gpu") {
+                if(info.rgb) {
+                    compute.uploadCameraFrame(slot.buffer,a,d65,slot.neutral!!)
+                } else {
+                    val frame=slot.params!!
+                    val channels=when(frame.cfa) {
+                        0 -> intArrayOf(0,1,2,3)
+                        1 -> intArrayOf(1,0,3,2)
+                        2 -> intArrayOf(2,3,0,1)
+                        3 -> intArrayOf(3,2,1,0)
+                        else -> error("Unknown Bayer phase")
+                    }
+                    compute.uploadBayerFrame(slot.buffer,channels,frame.black,frame.white,a,d65,frame.neutral)
                 }
-                compute.uploadBayerFrame(slot.buffer,channels,frame.black,frame.white,a,d65,frame.neutral)
             }
-        }
+        } finally { slot.lock.unlock() }
         lastFrame=index; lastCompute=compute; lastMetadata=metadata.copy(coordinateScale=width.toFloat()/info.width); return lastMetadata!!
     }
     override fun close() { slots.forEach { it.buffer.close() }; if(ownsClip) clip.close() }

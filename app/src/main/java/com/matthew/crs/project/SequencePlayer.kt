@@ -120,6 +120,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                     if (time >= project.durationUs) break
                     val due = project.rate.frame(time).coerceAtMost(project.frameCount - 1)
                     if (due != last) {
+                        renderer.noteDue(project, due)
                         renderer.prefetch(project, due + 1)
                         renderer.prefetch(project, due + 2)
                         if (com.matthew.crs.rapidraw.SurfacePreview.enabled && renderer.renderSurface(project, due, shown)) {
