@@ -10,11 +10,11 @@ pub struct DualGreenPipelines {
     colour: wgpu::ComputePipeline,
 }
 impl DualGreenPipelines {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let make_pipeline=|name,bytes: &'static [u8]| {
             let module=device.create_shader_module(wgpu::ShaderModuleDescriptor { label:Some(name),source:wgpu::util::make_spirv(bytes) });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label:Some(name),layout:None,module:&module,
-                entry_point:Some("main"),compilation_options:Default::default(),cache:None })
+                entry_point:Some("main"),compilation_options:Default::default(),cache })
         };
         Self {
             green: make_pipeline("DualGreen green",include_bytes!("../../../assets/dualgreen/green.spv")),
@@ -36,7 +36,7 @@ impl DualGreenPipeline {
     pub fn new(context: &GpuContext,width: u32,height: u32) -> Result<Self,String> {
         if width<8 || height<8 || width%2!=0 || height%2!=0 { return Err("Demosaic requires even dimensions of at least 8 pixels".into()); }
         let device=&context.device;
-        let pipelines=context.demosaic_pipelines.get_or_init(||std::sync::Arc::new(DualGreenPipelines::new(device))).clone();
+        let pipelines=context.demosaic_pipelines.get_or_init(||std::sync::Arc::new(DualGreenPipelines::new(device,context.pipeline_cache.as_deref()))).clone();
         let buffer=|label,size,usage|device.create_buffer(&wgpu::BufferDescriptor { label:Some(label),size,usage,mapped_at_creation:false });
         let codes=buffer("Packed sensor samples",u64::from(width)*u64::from(height)*2,wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST);
         let params=buffer("DualGreen parameters",192,wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST);

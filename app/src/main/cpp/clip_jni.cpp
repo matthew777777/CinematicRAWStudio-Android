@@ -8,6 +8,7 @@
 #include <android/hardware_buffer_jni.h>
 #include <android/log.h>
 
+#include "hot_pixels.h"
 #include "common/Clip.h"
 #include "craw/Decoder.h"
 #include "p010_output.h"
@@ -300,6 +301,7 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
             madvise(reinterpret_cast<void*>(a), reinterpret_cast<uintptr_t>(rec.payload) + rec.payloadSize - a, MADV_WILLNEED);
         }
         auto raw = p->clip.frameRaw(static_cast<size_t>(index), threads);
+        crs::fixHotPixels(raw.pixels, raw.width, raw.height, false, raw.hotPixels);
         const auto decodedAt = std::chrono::steady_clock::now();
         const auto c1 = std::chrono::steady_clock::now();
         // span 4 = half size, 8 = quarter size; the blob only needs the
@@ -423,6 +425,7 @@ Java_com_matthew_crs_CrawClip_nativeDecodeRgb(JNIEnv* env,jclass,jlong handle,ji
     if(!buffer||desc.format!=AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT)return nullptr;
     try {
         auto raw=p->clip.frameRaw(size_t(index),std::max(1u,std::thread::hardware_concurrency()));
+        crs::fixHotPixels(raw.pixels,raw.width,raw.height,true,raw.hotPixels);
         const unsigned sourceW=raw.width/2,sourceH=raw.height/2;
         if(desc.width==0||desc.height==0||sourceW%desc.width||sourceH%desc.height)return nullptr;
         void* memory=nullptr;

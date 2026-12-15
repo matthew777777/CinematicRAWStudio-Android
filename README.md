@@ -49,7 +49,7 @@ The current Android MP4 export is SDR. HDR, ProRes, APV and DNx export are not p
 
 ## How the image is processed
 
-1. CRAW decoding and recorded capture calibration.
+1. CRAW decoding and recorded capture calibration, including the recorded hot pixels (SPEC 2.2), each replaced by the median of its same-colour neighbours.
 2. DualGreen demosaic, pinned by source commit and file hashes in `third_party/dualgreen-reference/manifest.json`.
 3. RapidRAW 1.7.3 host parameter preparation and Vulkan compute grading (`b47d0f1746b083425a65eb2b234e0bdf65356bd5`). Existing grade files load with their saved parameters and render with the 1.7.3 algorithms.
 4. Preview frame assembly on the GPU; Main10 fitting/BT.709 P010 conversion on the GPU, followed by a bounded readback/copy into MediaCodec's planes.
@@ -106,6 +106,7 @@ Do not commit keystores or passwords to the repository.
 ```sh
 python3 tools/verify_craw_sources.py
 python3 tests/compact/run.py
+c++ -std=c++17 -I app/src/main/cpp tests/native/hot_pixels_test.cpp -o /tmp/hot_pixels && /tmp/hot_pixels
 python3 tools/verify_rapidraw_reference.py
 python3 tools/generate_rapidraw_schema.py --check
 python3 tools/port_rapidraw_core.py --check

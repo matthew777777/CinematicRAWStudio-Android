@@ -244,7 +244,7 @@ impl GpuPipelines {
             module: &blur_shader_module,
             entry_point: Some("horizontal_blur"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::render::pipeline_cache(),
         });
 
         let v_blur_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -253,7 +253,7 @@ impl GpuPipelines {
             module: &blur_shader_module,
             entry_point: Some("vertical_blur"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::render::pipeline_cache(),
         });
 
         let h_blur_direct_pipeline =
@@ -263,7 +263,7 @@ impl GpuPipelines {
                 module: &blur_shader_module,
                 entry_point: Some("horizontal_blur_direct"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::render::pipeline_cache(),
             });
 
         let v_blur_direct_pipeline =
@@ -273,7 +273,7 @@ impl GpuPipelines {
                 module: &blur_shader_module,
                 entry_point: Some("vertical_blur_direct"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::render::pipeline_cache(),
             });
 
         let light_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -344,7 +344,7 @@ impl GpuPipelines {
                 module: &gf_shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::render::pipeline_cache(),
             })
         };
 
@@ -522,7 +522,7 @@ impl GpuPipelines {
             module: &shader_module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::render::pipeline_cache(),
         });
 
         let dummy_texture_desc = wgpu::TextureDescriptor {
@@ -1758,7 +1758,7 @@ impl GpuProcessor {
                     constants: &constants,
                     ..Default::default()
                 },
-                cache: None,
+                cache: crate::render::pipeline_cache(),
             });
             specialized_pipelines
                 .lock()
@@ -1838,7 +1838,7 @@ impl GpuProcessor {
                     constants: &[("HIGH_PRECISION_OUTPUT", 1.0)],
                     ..Default::default()
                 },
-                cache: None,
+                cache: crate::render::pipeline_cache(),
             });
             HighPrecisionPipeline {
                 bgl,
@@ -1862,7 +1862,7 @@ impl GpuProcessor {
                         constants: &[("HSL_PROBE", 1.0)],
                         ..Default::default()
                     },
-                    cache: None,
+                    cache: crate::render::pipeline_cache(),
                 })
         })
     }

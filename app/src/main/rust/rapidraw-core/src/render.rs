@@ -18,6 +18,32 @@ pub struct GpuContext {
     pub pipelines: Arc<OnceLock<Arc<GpuPipelines>>>,
     pub demosaic_pipelines: Arc<OnceLock<Arc<crate::dualgreen::DualGreenPipelines>>>,
     pub camera_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
+    /// The driver's compiled pipelines, kept on disk between launches (see
+    /// crs_rapidraw_set_pipeline_cache_dir). None where the device has no cache.
+    pub pipeline_cache: Option<Arc<wgpu::PipelineCache>>,
+}
+
+/// Where the pipeline cache lives: the app's code cache, which Android clears
+/// when the app is updated (the shaders may have changed then).
+static PIPELINE_CACHE_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+fn pipeline_cache_file(adapter: &wgpu::Adapter) -> Option<std::path::PathBuf> {
+    Some(PIPELINE_CACHE_DIR.get()?.join(wgpu::util::pipeline_cache_key(&adapter.get_info())?))
+}
+
+/// The shared device's pipeline cache, for pipelines created on that device
+/// (the generated renderer creates all of its pipelines there).
+pub(crate) fn pipeline_cache() -> Option<&'static wgpu::PipelineCache> {
+    SHARED_CONTEXT.get()?.as_ref().ok()?.pipeline_cache.as_deref()
+}
+
+/// Writes the cache, replacing the old file only once the new one is complete.
+pub fn save_pipeline_cache() -> Result<usize, String> {
+    let Some(Ok(context)) = SHARED_CONTEXT.get() else { return Ok(0) };
+    let (Some(cache), Some(path)) = (context.pipeline_cache.as_ref(), pipeline_cache_file(&context.adapter)) else { return Ok(0) };
+    let Some(data) = cache.get_data() else { return Ok(0) };
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, &data).and_then(|_| std::fs::rename(&temp, &path)).map_err(|e| e.to_string())?;
+    Ok(data.len())
 }
 
 /// wgpu error scopes are a single device-wide stack: pushes/pops from
@@ -45,10 +71,21 @@ fn shared_context() -> Result<GpuContext, String> {
         })).map_err(|e| e.to_string())?;
         let limits = adapter.limits();
         let adapter_name = format!("{} / {:?}", adapter.get_info().name, adapter.get_info().backend);
+        let cacheable = adapter.features().contains(wgpu::Features::PIPELINE_CACHE);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("CRS RapidRAW compute"), required_limits: limits.clone(), ..Default::default()
+            label: Some("CRS RapidRAW compute"), required_limits: limits.clone(),
+            required_features: if cacheable { wgpu::Features::PIPELINE_CACHE } else { wgpu::Features::empty() },
+            ..Default::default()
         })).map_err(|e| e.to_string())?;
-        Ok(GpuContext { device: Arc::new(device), queue: Arc::new(queue), limits, adapter_name,
+        let pipeline_cache = cacheable.then(|| {
+            let data = pipeline_cache_file(&adapter).and_then(|path| std::fs::read(path).ok());
+            // SAFETY: the data was written by get_data on this adapter/driver (the
+            // file name is its cache key), and `fallback` replaces data the driver
+            // rejects (a new driver version, a damaged file) with an empty cache.
+            Arc::new(unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                label: Some("CRS pipeline cache"), data: data.as_deref(), fallback: true }) })
+        });
+        Ok(GpuContext { device: Arc::new(device), queue: Arc::new(queue), limits, adapter_name, pipeline_cache,
             instance: Arc::new(instance), adapter: Arc::new(adapter),
             compute: Arc::new(OnceLock::new()), pipelines: Arc::new(OnceLock::new()),
             demosaic_pipelines: Arc::new(OnceLock::new()), camera_pipeline: Arc::new(OnceLock::new()) })
@@ -166,7 +203,7 @@ fn make_blit(context: &GpuContext, format: wgpu::TextureFormat) -> (wgpu::Render
         depth_stencil: None, multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
-        multiview_mask: None, cache: None });
+        multiview_mask: None, cache: pipeline_cache() });
     let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Surface blit uniforms"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     (pipeline, layout, uniforms)
@@ -276,7 +313,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     textureStore(linear,id.xy,vec4<f32>(calibration.matrix*value.rgb,value.a));
 }
 "#.into())});
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("Camera working-space adapter"),layout:None,module:&shader,entry_point:Some("main"),compilation_options:Default::default(),cache:None})
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("Camera working-space adapter"),layout:None,module:&shader,entry_point:Some("main"),compilation_options:Default::default(),cache:pipeline_cache()})
         });
         let camera_view=camera.create_view(&Default::default());let view=linear.create_view(&Default::default());
         let bindings=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("Camera calibration bindings"),layout:&pipeline.get_bind_group_layout(0),entries:&[
@@ -487,6 +524,18 @@ pub unsafe extern "C" fn crs_rapidraw_last_error(output:*mut u8,capacity:usize)-
     LAST_ERROR.with(|slot|{let error=slot.borrow();let length=error.len().min(capacity);
         if !output.is_null(){unsafe{std::ptr::copy_nonoverlapping(error.as_ptr(),output,length);}}
         length})
+}
+/// Sets the pipeline cache folder; only the first call counts, and only before the first renderer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_set_pipeline_cache_dir(path:*const u8,length:usize) {
+    if path.is_null() { return; }
+    let bytes=unsafe{std::slice::from_raw_parts(path,length)};
+    if let Ok(dir)=std::str::from_utf8(bytes) { let _=PIPELINE_CACHE_DIR.set(std::path::PathBuf::from(dir)); }
+}
+/// Bytes written, 0 when there is nothing to save, -1 on a write error.
+#[unsafe(no_mangle)]
+pub extern "C" fn crs_rapidraw_save_pipeline_cache()->i64 {
+    match save_pipeline_cache() { Ok(n)=>n as i64, Err(error)=>{fail(error);-1} }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn crs_rapidraw_renderer_new(width:u32,height:u32)->*mut RapidRenderer {

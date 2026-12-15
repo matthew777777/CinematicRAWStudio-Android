@@ -13,7 +13,7 @@ impl P010Delivery {
         if size>context.limits.max_buffer_size||size>u64::from(context.limits.max_storage_buffer_binding_size){return Err("P010 output exceeds GPU limits".into());}
         let device=&context.device;
         let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("BT.709 P010 delivery"),source:wgpu::ShaderSource::Wgsl(include_str!("p010.wgsl").into())});
-        let pipeline=device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {label:Some("RapidRAW P010 delivery"),layout:None,module:&shader,entry_point:Some("main"),compilation_options:Default::default(),cache:None});
+        let pipeline=device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {label:Some("RapidRAW P010 delivery"),layout:None,module:&shader,entry_point:Some("main"),compilation_options:Default::default(),cache:crate::render::pipeline_cache()});
         let output=device.create_buffer(&wgpu::BufferDescriptor {label:Some("GPU P010 planes"),size,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_SRC,mapped_at_creation:false});
         let readback=device.create_buffer(&wgpu::BufferDescriptor {label:Some("Pooled P010 readback"),size,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
         let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("P010 fit dimensions"),contents:bytemuck::cast_slice(&[source_width,source_height,width,height]),usage:wgpu::BufferUsages::UNIFORM});

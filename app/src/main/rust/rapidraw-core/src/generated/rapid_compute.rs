@@ -365,7 +365,7 @@ impl ComputePipelines {
                                 zero_initialize_workgroup_memory: !matches!(group, Group::Denoise),
                                 ..Default::default()
                             },
-                            cache: None,
+                            cache: crate::render::pipeline_cache(),
                         });
                     (name, pipeline)
                 })

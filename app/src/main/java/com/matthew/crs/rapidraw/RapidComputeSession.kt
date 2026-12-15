@@ -92,6 +92,15 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
          *  first editor frame does not stall on shader compilation. [onProgress]
          *  reports staged completion (0..1) for the startup screen; failures
          *  are ignored here — a later real render surfaces them. */
+        /** Keeps compiled GPU pipelines in [dir] between launches; call before the first session. */
+        fun usePipelineCache(dir: java.io.File) = nativeSetPipelineCacheDir(dir.absolutePath)
+
+        /** Saves the pipelines compiled so far; cheap when nothing changed. */
+        fun savePipelineCache() {
+            val bytes = runCatching { nativeSavePipelineCache() }.getOrDefault(-1)
+            android.util.Log.i("RapidWarmup", "pipeline cache saved: $bytes bytes")
+        }
+
         fun warmUp(onProgress: (Float) -> Unit = {}) {
             synchronized(this) {
                 if (warmed) {
@@ -100,9 +109,12 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
                 }
                 warmed = true
             }
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            fun stage(name: String) = android.util.Log.i("RapidWarmup", "$name at ${android.os.SystemClock.elapsedRealtime() - t0} ms")
             try {
                 onProgress(0.1f)
                 RapidComputeSession(64, 64).use { compute ->
+                    stage("device")
                     onProgress(0.4f)
                     // Compile DualGreen + calibration pipelines too (first real
                     // Bayer upload otherwise stalls on them for seconds).
@@ -114,11 +126,14 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
                             floatArrayOf(0f, 0f, 0f, 0f), 65535f, identity, identity, floatArrayOf(1f, 1f, 1f))
                         compute.render(RapidDefaults.schema.defaults(), metadata).recycle()
                     } finally { blob.close() }
+                    stage("bayer pipelines")
                     onProgress(0.7f)
                     compute.uploadLinearFrame(chart(64, 64), true)
                     onProgress(0.85f)
                     compute.render(RapidDefaults.schema.defaults(), RapidSourceMetadata(true, 6504.0, 0.0)).recycle()
+                    stage("linear pipelines")
                 }
+                savePipelineCache()
             } catch (failure: Throwable) {
                 android.util.Log.w("RapidComputeSession", "GPU warmup failed", failure)
             }
@@ -136,6 +151,8 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         @JvmStatic private external fun nativePick(handle: Long,x: Int,y: Int): FloatArray
         @JvmStatic private external fun nativeConfigure(handle: Long,json: ByteArray,coordinateScale: Float,raw: Boolean): IntArray
         @JvmStatic private external fun nativeCreate(width: Int,height: Int): Long
+        @JvmStatic private external fun nativeSetPipelineCacheDir(dir: String)
+        @JvmStatic private external fun nativeSavePipelineCache(): Long
         @JvmStatic private external fun nativeClose(handle: Long)
         @JvmStatic private external fun nativeUpload(handle: Long,source: ByteBuffer,raw: Boolean)
         @JvmStatic private external fun nativeUploadCamera(handle: Long,source: HardwareBuffer,a: FloatArray,d65: FloatArray,neutral: FloatArray): DoubleArray

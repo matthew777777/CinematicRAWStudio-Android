@@ -22,6 +22,8 @@ extern "C" void crs_rapidraw_renderer_free(void*);
 extern "C" int32_t crs_rapidraw_upload(void*, const uint16_t*, size_t, uint32_t);
 extern "C" int32_t crs_rapidraw_render8(const void*,const uint8_t*,size_t,uint8_t*,size_t);
 extern "C" size_t crs_rapidraw_last_error(uint8_t*,size_t);
+extern "C" void crs_rapidraw_set_pipeline_cache_dir(const uint8_t*,size_t);
+extern "C" int64_t crs_rapidraw_save_pipeline_cache();
 extern "C" int32_t crs_rapidraw_upload_camera(void*,const uint16_t*,size_t,const float*,const float*,const float*,double*);
 extern "C" int32_t crs_rapidraw_attach_surface(void*,void*);
 extern "C" void crs_rapidraw_detach_surface(void*);
@@ -35,6 +37,16 @@ static void renderError(JNIEnv* env) {
     env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),message.c_str());
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeSetPipelineCacheDir(JNIEnv* env,jclass,jstring dir) {
+    const char* chars=env->GetStringUTFChars(dir,nullptr);
+    crs_rapidraw_set_pipeline_cache_dir(reinterpret_cast<const uint8_t*>(chars),std::strlen(chars));
+    env->ReleaseStringUTFChars(dir,chars);
+}
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeSavePipelineCache(JNIEnv*,jclass) {
+    return crs_rapidraw_save_pipeline_cache();
+}
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeCreate(JNIEnv* env,jclass,jint width,jint height) {
     auto* renderer=crs_rapidraw_renderer_new(width,height);

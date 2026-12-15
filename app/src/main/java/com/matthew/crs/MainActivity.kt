@@ -63,6 +63,12 @@ class MainActivity : ComponentActivity() {
         controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
     }
 
+    // Pipelines compiled while editing (LUTs, masks, export) join the disk cache.
+    override fun onStop() {
+        super.onStop()
+        Thread { RapidComputeSession.savePipelineCache() }.start()
+    }
+
     // Dialogs, the keyboard and other apps can bring the bars back.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -115,12 +121,16 @@ class MainActivity : ComponentActivity() {
                 var tab by rememberSaveable { mutableStateOf(Tab.Library) }
                 var open by rememberSaveable { mutableStateOf<String?>(null) }
                 var projectId by rememberSaveable { mutableStateOf<String?>(null) }
-                // GPU pipeline compilation runs once at startup behind this
-                // screen; later editor opens reuse the compiled pipelines.
+                // GPU pipelines compile at startup in the background (from the
+                // disk cache after the first launch). The library is usable
+                // meanwhile; only the editors wait for them.
                 var warmed by remember { mutableStateOf(false) }
                 var warmProgress by remember { mutableFloatStateOf(0f) }
                 LaunchedEffect(Unit) {
-                    withContext(Dispatchers.IO) { RapidComputeSession.warmUp { warmProgress = it } }
+                    withContext(Dispatchers.IO) {
+                        RapidComputeSession.usePipelineCache(codeCacheDir)
+                        RapidComputeSession.warmUp { warmProgress = it }
+                    }
                     warmed = true
                 }
                 val requested = viewRequest.value
@@ -139,7 +149,9 @@ class MainActivity : ComponentActivity() {
                         notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 }
                 val uri = open
-                if (!warmed) {
+                val editing = rapidPreview || projectId != null || uri != null
+                if (!warmed && editing) {
+                    BackHandler { rapidPreview = false; rapidSource = null; projectId = null; open = null }
                     WarmupScreen(warmProgress)
                 } else when {
                     rapidPreview -> com.matthew.crs.rapidraw.RapidEditorScreen(onBack = { rapidPreview = false; rapidSource = null }, source = rapidSource?.let(Uri::parse))

@@ -315,6 +315,11 @@ use crate::render::{GpuContext, GpuImageEntry, Lut};
         "rapid_denoise.rs": NOTICE.format(source="effects/denoise.rs") + remap(untested(read("effects/denoise.rs"))),
         "rapid_pixelate.rs": NOTICE.format(source="effects/pixelate.rs") + remap(untested(read("effects/pixelate.rs"))),
     }
+    # Pipelines compile through the shared device's disk cache (render.rs), so a
+    # relaunch reuses the driver's work instead of compiling every shader again.
+    for name in ("renderer.rs", "rapid_compute.rs"):
+        assert "cache: None," in files[name], name
+        files[name] = files[name].replace("cache: None,", "cache: crate::render::pipeline_cache(),")
     for name in ("guided", "blur", "lut", "compute_common", "light_effects", "denoise", "pixelate"):
         files[f"shaders/{name}.wgsl"] = read(f"shaders/{name}.wgsl")
     files["shaders/shader.wgsl"] = (OUT / "output_transforms.wgsl").read_text() + "\n" + mobile_shader(read("shaders/shader.wgsl"))
