@@ -8,6 +8,7 @@
 #include <craw/CodecNames.h>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace craw {
@@ -72,8 +73,17 @@ void setNoiseSteps(FrameDesc& d, const NoiseModel& model, double black, uint16_t
 // camera's calibrated gain for the ISO and use the LOWER of the two.
 // Returns false, leaving `out` alone, when the frame has no usable flat areas
 // or is smaller than about 1.5 megapixels.
+// `hotPixels` (optional): `hotCount` x, y pairs of untrusted pixels (SPEC 2.2:
+// mosaic samples, or RGB pixels for Cfa::RGB); blocks holding one are skipped.
 bool estimateNoise(const uint16_t* raw, size_t strideSamples, const FrameDesc& desc, double black, uint16_t white,
-                   NoiseModel& out);
+                   NoiseModel& out, const uint32_t* hotPixels = nullptr, size_t hotCount = 0);
+
+// SPEC 2.1 noise model object for frame or META JSON, the same in every cell:
+// {"read_var":R,"gain":G,"black":B,"source":"..."}. `source` is "measured",
+// "estimated" or "platform". Store the model a codec 6 step table came from
+// in the frame's "noise_model" (see craw::jsonWithMember in craw/Writer.h).
+// Empty for a negative or non-finite model.
+std::string noiseModelJson(const NoiseModel& model, double black, const char* source);
 
 uint16_t defaultRiceInit(uint8_t bitDepth);
 
