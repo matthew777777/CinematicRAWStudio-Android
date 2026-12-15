@@ -86,11 +86,15 @@ class MainActivity : ComponentActivity() {
         PipelineTiming.enabled = intent?.getBooleanExtra("crs_timing", false) == true
         SurfacePreview.enabled = intent?.getBooleanExtra("crs_surface", true) != false
         if (PipelineTiming.enabled) android.util.Log.i("PipelineTiming", "enabled=true")
+        AppTheme.load(this)
+        AppTheme.applyToSystem(this)
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
+        val dark = AppTheme.isDark(this)
+        val bars = if (dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        // Before Compose draws: no dark flash in the light theme (and the reverse).
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (dark) 0xFF070809.toInt() else 0xFFF6F5F1.toInt()))
         // Extend the window into cutout areas in either orientation. Insets are
         // applied to toolbar controls, rather than shrinking the entire window.
         if (android.os.Build.VERSION.SDK_INT >= 28) {
@@ -172,7 +176,7 @@ class MainActivity : ComponentActivity() {
 private fun WarmupScreen(progress: Float) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
-            Text("Cinematic RAW Studio", style = MaterialTheme.typography.headlineSmall)
+            Text("Cinematic RAW Studio", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground)
             Spacer(Modifier.height(24.dp))
             LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(0.6f))
             Spacer(Modifier.height(12.dp))

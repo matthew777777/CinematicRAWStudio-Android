@@ -290,7 +290,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                         DropdownMenuItem(text = { Text("Convert takes to CRAW Dense") }, leadingIcon = { Icon(Icons.Default.Archive, null) },
                             onClick = { libraryMenu = false; compactPicker = true })
                         DropdownMenuItem(text = { Text("New editor preview") }, onClick = { libraryMenu = false; onNewEditor() })
-                        DropdownMenuItem(text = { Text("About & licences") }, leadingIcon = { Icon(Icons.Default.Info, null) },
+                        DropdownMenuItem(text = { Text("Appearance, about & licences") }, leadingIcon = { Icon(Icons.Default.Info, null) },
                             onClick = { libraryMenu = false; about = true })
                         DropdownMenuItem(text = { Text("Refresh library") }, enabled = tree != null,
                             leadingIcon = { Icon(Icons.Default.Refresh, null) }, onClick = { libraryMenu = false; refresh++ })

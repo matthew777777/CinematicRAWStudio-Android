@@ -177,7 +177,7 @@ private val mixerColors = listOf("reds" to 0f, "oranges" to 30f, "yellows" to 55
         val v = values.getJSONObject(key); val used = listOf("hue", "saturation", "luminance").any { v.getDouble(it) != 0.0 }
         Box(Modifier.weight(1f).height(48.dp).selectable(key == picked, role = Role.RadioButton) { picked = key }.semantics { contentDescription = controlLabel(key) + if (used) ", changed" else "" }, contentAlignment = Alignment.Center) {
             Box(Modifier.size(if (key == picked) 32.dp else 24.dp).clip(CircleShape).background(Color.hsv(hue, .7f, .9f))
-                .then(if (key == picked) Modifier.border(2.dp, Color.White, CircleShape) else Modifier), contentAlignment = Alignment.Center) {
+                .then(if (key == picked) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier), contentAlignment = Alignment.Center) {
                 if (used) Box(Modifier.size(6.dp).background(Color.Black, CircleShape))
             }
         }
@@ -206,7 +206,7 @@ private val mixerColors = listOf("reds" to 0f, "oranges" to 30f, "yellows" to 55
 
 @Composable private fun RapidCurvePanel(grade: RapidRawGrade, change: (RapidRawGrade) -> Unit) {
     var channel by rememberSaveable { mutableStateOf(CurveChannel.Luma) }
-    val color = when (channel) { CurveChannel.Luma -> Color.White; CurveChannel.Red -> Color(0xFFFF6B60); CurveChannel.Green -> Color(0xFF6FD07A); CurveChannel.Blue -> Color(0xFF6FA8FF) }
+    val color = when (channel) { CurveChannel.Luma -> MaterialTheme.colorScheme.onBackground; CurveChannel.Red -> Color(0xFFFF6B60); CurveChannel.Green -> Color(0xFF6FD07A); CurveChannel.Blue -> Color(0xFF6FA8FF) }
     Choices(CurveChannel.entries, channel, { it.name }) { channel = it }
     val parametric = grade.value("curveMode") == "parametric"
     CurveGraph(grade, channel, color, !parametric, change)

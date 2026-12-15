@@ -129,7 +129,7 @@ fun SequenceTimeline(session: ProjectSession, modifier: Modifier = Modifier, com
                     Row(Modifier.fillMaxWidth().height(trackHeight)) {
                         TrackHeader(session, track, Modifier.width(labelWidth).fillMaxHeight())
                         Box(Modifier.weight(1f).fillMaxHeight().horizontalScroll(horizontal)) {
-                            Box(Modifier.width(contentWidth).fillMaxHeight().padding(vertical = 2.dp).background(Color(0xFF20242A))
+                            Box(Modifier.width(contentWidth).fillMaxHeight().padding(vertical = 2.dp).background(MaterialTheme.colorScheme.surfaceVariant)
                                 .semantics {
                                     contentDescription = "${track.name} timeline"
                                     progressBarRangeInfo = ProgressBarRangeInfo(session.player.index.toFloat(), 0f..maxOf(1, p.frameCount - 1).toFloat())
@@ -223,7 +223,7 @@ private fun ClipBox(session: ProjectSession, clip: SequenceClip, track: Sequence
     }
     Box(Modifier.offset(x = x).width(width).fillMaxHeight()
         .background(if (selected) tint else tint.copy(alpha = 0.7f), MaterialTheme.shapes.extraSmall)
-        .border(if (selected) 2.dp else 1.dp, if (selected) accent else Color(0xFF46504F), MaterialTheme.shapes.extraSmall)
+        .border(if (selected) 2.dp else 1.dp, if (selected) accent else MaterialTheme.colorScheme.outline, MaterialTheme.shapes.extraSmall)
         .semantics { contentDescription = "${asset.name} on ${track.name}"; onClick { session.selectedId = clip.id; true } }
         .pointerInput(clip.id) { detectTapGestures { session.selectedId = clip.id } }
         .pointerInput(clip.id, usPerPixel, ExportQueue.running) {

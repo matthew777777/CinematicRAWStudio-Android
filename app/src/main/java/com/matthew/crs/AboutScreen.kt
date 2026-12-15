@@ -46,6 +46,14 @@ fun AboutSheet(onDismiss: () -> Unit) {
                 Text("Free software including the AGPL-3.0 RapidRAW engine and GPL-3.0-or-later app components. It comes with no warranty. " +
                     "The component licences and corresponding source must accompany redistribution.",
                     fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+                Text("APPEARANCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    ThemeMode.entries.forEachIndexed { i, m ->
+                        SegmentedButton(selected = AppTheme.mode == m, onClick = { AppTheme.set(context, m) },
+                            shape = SegmentedButtonDefaults.itemShape(i, ThemeMode.entries.size)) { Text(m.title, fontSize = 12.sp, maxLines = 1) }
+                    }
+                }
                 Text("LICENCES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
             }
