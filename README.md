@@ -1,8 +1,8 @@
 # Cinematic RAW Studio for Android
 
-Cinematic RAW Studio for Android lets you open CRAW camera recordings, develop and grade the footage, and assemble edited clips with sound into a video.
+Cinematic RAW Studio for Android lets you open CRAW camera recordings, develop and grade the footage with RapidRAW 1.7.3 on Vulkan, and assemble edited clips with sound into a video.
 
-The app keeps the original camera recording separate from the creative edit. You can export the original sensor data as CinemaDNG/WAV, or render your grade and timeline as an MP4.
+The app keeps the original camera recording separate from the creative edit. You can render your grade and timeline as an MP4, export the original sensor data as CinemaDNG/WAV, or archive a take losslessly as CRAW Dense.
 
 [Download the latest release](https://github.com/matthew777777/CinematicRAWStudio-Android/releases)
 
@@ -15,9 +15,19 @@ The app keeps the original camera recording separate from the creative edit. You
 - Keep source recordings unchanged while editing.
 
 ### Grade the image
-The grading panel includes exposure and tonal controls, white balance, colour wheels, curves, HSL, detail and noise controls, effects, LUTs and local masks.
+- Exposure, contrast, brightness, highlights/shadows, whites/blacks.
+- As-shot white balance with temperature/tint adjustments, saturation, vibrance and hue.
+- HSL mixer, four colour wheels, colour calibration and monochrome controls.
+- Point and parametric curves, including the original curve scaling/math.
+- Sharpening, clarity/dehaze/structure, GPU luma/chroma noise reduction and chromatic aberration adjustments.
+- Glow/halation/flare, vignette, grain and pixelate.
+- A LUT list (cube, 3dl, Hald) with previews on the current frame. A LUT can work on the finished picture or take V-Log, S-Log3 or LogC3.
+- Masks placed on the picture: gradient, radial, rectangle, pen, brush, colour, brightness and whole frame, combined by adding, subtracting or intersecting. Each mask has its own light, curves, colour, detail and effect settings.
+- RapidRAW, Filament AgX and ACES 2.0 output transforms.
 
-The preview includes an RGB histogram and luma waveform. These scopes describe the displayed, graded image; they are not raw sensor histograms.
+The **Video scopes** menu shows an RGB histogram and luma waveform. These scopes describe the displayed, graded image; they are not raw sensor histograms. Double-tap a grading slider or its numeric readout to reset it.
+
+AI inference/models, generated patches, depth/normal-map effects, negative-film conversion and advanced geometry are not included. Imported grades with active unsupported tools fail explicitly rather than render an incomplete grade.
 
 ### Edit a sequence
 - Create and reopen saved projects.
@@ -26,16 +36,25 @@ The preview includes an RGB histogram and luma waveform. These scopes describe t
 - Adjust clip grades, audio gain, mute and solo.
 - Preview with audio and export the edited sequence.
 
-The current editor is a straightforward timeline. It does not provide transitions or automatic ripple editing.
+Video follows the mixed audio's output clock. Preview uses a labelled half-size Bayer proxy and a cache of graded frames; export uses full source resolution. The current editor is a straightforward timeline. It does not provide transitions or automatic ripple editing.
 
 ### Export
 | Export | What it contains |
 |---|---|
 | MP4 video | The edited grade and timeline, with optional mixed AAC audio. Hardware-supported H.264 or HEVC; HEVC Main10 is available where the device supports it. |
 | Original CinemaDNG + WAV | Original recorded RAW frames, capture metadata/calibration and source audio. Creative grades and timeline trims are not baked into this conversion. |
-| CRAW Compact | A lossless desktop-style archive conversion of the source take. It preserves decoded source samples and ancillary recording data; it does not bake in the creative grade. |
+| CRAW Dense | A lossless conversion of the source take to codec 5 in its original directory. It preserves source samples, metadata, audio and motion data, verifies the new file completely, and only then offers to keep or delete the original. No original is removed automatically. See [the conversion workflow](docs/compact-conversion.md). |
 
 The current Android MP4 export is SDR. HDR, ProRes, APV and DNx export are not part of this version.
+
+## How the image is processed
+
+1. CRAW decoding and recorded capture calibration.
+2. DualGreen demosaic, pinned by source commit and file hashes in `third_party/dualgreen-reference/manifest.json`.
+3. RapidRAW 1.7.3 host parameter preparation and Vulkan compute grading (`b47d0f1746b083425a65eb2b234e0bdf65356bd5`). Existing grade files load with their saved parameters and render with the 1.7.3 algorithms.
+4. Preview frame assembly on the GPU; Main10 fitting/BT.709 P010 conversion on the GPU, followed by a bounded readback/copy into MediaCodec's planes.
+
+There is one renderer for single-take editing, project monitoring and exports. The old MLV-App processing, CPU grading fallback, RCD backend and old editor controls have been removed.
 
 ## Requirements
 
@@ -56,13 +75,19 @@ rustup target add aarch64-linux-android armv7-linux-androideabi
 Set `sdk.dir` in `local.properties`, then build:
 
 ```sh
-./gradlew :app:assembleDeviceTest
-./gradlew :app:assembleRelease
+./gradlew :app:assembleDeviceTest     # unminified test build
+./gradlew :app:assembleRelease        # release (R8, resource shrinking, -O3 native)
 ```
 
-The release build uses R8, resource shrinking and optimized native code. Without a configured release keystore, the build uses the standard debug signing key; that is suitable for local testing, not a production release.
+The native build compiles the CRAW libraries and the Rust RapidRAW host. On a laptop it can saturate every core; to keep the machine usable:
 
-To sign with your own key, set these environment variables before building:
+```sh
+nice -n 19 ./gradlew --max-workers=2 :app:assembleRelease
+```
+
+### Release signing
+
+Release builds read the key from the environment; nothing is stored in the repository:
 
 ```sh
 export CRS_KEYSTORE=/absolute/path/to/release.jks
@@ -72,7 +97,27 @@ export CRS_KEY_PASSWORD=your-key-password
 ./gradlew :app:assembleRelease
 ```
 
+If `CRS_KEYSTORE` points at a missing file, or a password or the alias is missing, the build stops. Without `CRS_KEYSTORE`, release builds are signed with the standard debug key, so anyone can build and install them; that is suitable for local testing, not a production release. Check the signer with `apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk`.
+
 Do not commit keystores or passwords to the repository.
+
+### Headless checks
+
+```sh
+python3 tools/verify_craw_sources.py
+python3 tests/compact/run.py
+python3 tools/verify_rapidraw_reference.py
+python3 tools/generate_rapidraw_schema.py --check
+python3 tools/port_rapidraw_core.py --check
+python3 tools/port_rapidraw_renderer.py --check
+python3 tools/port_rapidraw_masks.py --check
+python3 tools/port_dualgreen.py --check
+cargo test --locked --manifest-path app/src/main/rust/rapidraw-core/Cargo.toml --lib
+cargo run --locked --features gpu --manifest-path app/src/main/rust/rapidraw-core/Cargo.toml --bin render-fixture -- /tmp/crs-rapidraw-fixtures
+./gradlew :app:testDeviceTestUnitTest :app:assembleDeviceTest :app:assembleDeviceTestAndroidTest :app:assembleRelease
+```
+
+The Android instrumentation runner supports headless engine/source and project/video/audio checks. A local APK build does not imply device deployment or visual QA.
 
 ## Documentation
 
@@ -82,11 +127,12 @@ The README is the user-facing overview. The files below contain detailed instruc
 |---|---|
 | [Editor guide](docs/editor-ui.md) | Grading controls, scopes and interface behaviour. |
 | [Projects and export](docs/projects-and-export.md) | Timeline model, playback, audio and video export. |
-| [CRAW Compact conversion](docs/compact-conversion.md) | Archive conversion, verification and source-retention safeguards. |
+| [CRAW Dense conversion](docs/compact-conversion.md) | Archive conversion, verification and source-retention safeguards. |
 | [CRAW RAW14 notes](docs/dcg14-craw.md) | 14-bit source handling and validation. |
 | [RapidRAW engine](docs/rapidraw-engine.md) | Vulkan grading architecture and current validation status. |
 | [Grading audit](docs/grading-audit.md) | Control and rendering parity notes. |
 | [Pipeline benchmarks](docs/pipeline-benchmark.md) | Recorded performance measurements and their scope. |
+| [Shader analysis](tools/shader-analysis/README.md) | Building and comparing the mobile Vulkan shaders. |
 
 Some files under `docs/` are engineering history, migration records or benchmark archives. They describe a particular checkpoint and should not be read as a promise that every historical implementation remains in the current app.
 
@@ -94,17 +140,24 @@ Some files under `docs/` are engineering history, migration records or benchmark
 
 The app's Vulkan grading path has been checked with automated fixtures and tests on selected GPU families. That does not establish sustained real-footage playback or export speed on every Android device.
 
-Native 30 fps playback and sustained export throughput have not been established for the current renderer. Performance depends on the phone's GPU, memory bandwidth, thermal state, source resolution and hardware video encoder. Do not treat synthetic shader timings as end-to-end playback or export frame rates.
+Native 30 fps playback and sustained export throughput have not been established for the current renderer. Performance depends on the phone's GPU, memory bandwidth, thermal state, source resolution and hardware video encoder. Earlier RCD/MLV performance results do not validate the current pipeline, and synthetic shader timings are not end-to-end playback or export frame rates.
 
 Unsupported grading features in an imported grade are rejected rather than silently omitted. Original CinemaDNG/WAV conversion is source-preserving; it does not render the creative grade.
 
 ## How the Android app fits into the project
 
-The Android app uses the shared CRAW format and the C++ Decoder/Encoder code. Its editing and grading layer is built around a Rust host and Vulkan compute pipeline. The desktop TUI is a separate application and does not share the Android renderer.
+The Android shell is Kotlin/Compose and uses the shared CRAW format and the C++ Decoder/Encoder code for source decoding. Demosaic, grading and delivery run on Vulkan through an independent Rust host. Frozen upstream code and generated adapters are kept separate so changes are reviewable. The desktop TUI is a separate application and does not share the Android renderer.
 
 The format definition and cross-platform tools are maintained in the [Cinematic RAW Studio Spec](https://github.com/matthew777777/CinematicRAWStudio-Spec).
 
 ## Licenses and third-party code
 
-The Android project includes components with different licenses. In particular, the RapidRAW grading component is AGPL-3.0, the RawLens MHC reference is GPL-3.0-or-later, and the CRAW libraries are Apache-2.0. See the bundled license texts, source snapshots and notices before redistributing builds or modified versions.
+| Component | Use | License |
+|---|---|---|
+| RapidRAW reference/core/shaders | Parameter preparation and Vulkan grading | AGPL-3.0 |
+| DualGreen reference (RawLens) | Bayer demosaic | GPL-3.0-or-later |
+| CRAW encoder/decoder and Clip helper | Source decoding, metadata, audio and original DNG | Apache-2.0 |
+| OpenColorIO ACES 2.0 | Retained output-transform reference | BSD-3-Clause |
+| Google Filament AgX | Retained output transform | Apache-2.0 |
 
+App sources retain their notices. Bundled component licenses are available in About. See the bundled license texts, source snapshots and notices before redistributing builds or modified versions; distribution must comply with the included RapidRAW AGPL terms.

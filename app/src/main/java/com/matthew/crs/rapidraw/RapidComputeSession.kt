@@ -29,17 +29,54 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         val wb=nativeUploadBayer(handle,frame,width,height,channels,levels,white,a,d65,neutral)
         sourceRaw=true; return RapidSourceMetadata(true,wb[0],wb[1])
     }
-    private fun parameters(grade: RapidRawGrade,metadata: RapidSourceMetadata): ByteBuffer {
+    // Last packed grade of this session: during playback the grade is constant
+    // across frames, and re-encoding/re-parsing it (plus nativeConfigure) per
+    // frame was pure overhead. The native side keeps masks/LUT/scale bound
+    // across source uploads, so a cache hit needs no re-configure. As-shot
+    // temperature/tint are compared with a sub-perceptual tolerance because
+    // AWB metadata shifts by tiny amounts between frames.
+    private var cachedGrade: RapidRawGrade?=null
+    private var cachedMetadata: RapidSourceMetadata?=null
+    private var cachedOverlay: Int?=null
+    private var cachedPacked: ByteBuffer?=null
+    private fun samePackingInputs(a: RapidSourceMetadata,b: RapidSourceMetadata): Boolean =
+        a.isRaw==b.isRaw && a.sceneReferred==b.sceneReferred && a.dngBaseline==b.dngBaseline &&
+        a.highlightPreservation==b.highlightPreservation && a.baselineEnabled==b.baselineEnabled &&
+        a.baselineAmount==b.baselineAmount && a.compensateHighlights==b.compensateHighlights &&
+        a.upstreamTonemapperOverride==b.upstreamTonemapperOverride && a.coordinateScale==b.coordinateScale &&
+        kotlin.math.abs(a.asShotTemperature-b.asShotTemperature)<0.5 &&
+        kotlin.math.abs(a.asShotTint-b.asShotTint)<0.05
+    private fun parameters(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): ByteBuffer {
         check(handle!=0L && sourceRaw==metadata.isRaw)
+        val cached=cachedPacked
+        if(cached!=null && cachedGrade===grade && cachedOverlay==overlay && cachedMetadata!=null && samePackingInputs(cachedMetadata!!,metadata))
+            return cached
         val values=JSONObject(grade.encode()).getJSONObject("parameters").toString().toByteArray(Charsets.UTF_8)
         val dims=nativeConfigure(handle,values,metadata.coordinateScale,metadata.isRaw)
         outputWidth=dims[0]; outputHeight=dims[1]
-        return RapidHost.prepare(grade,metadata)
+        val packed=RapidHost.prepare(grade,metadata,overlay)
+        cachedGrade=grade; cachedMetadata=metadata; cachedOverlay=overlay; cachedPacked=packed
+        return packed
     }
-    @Synchronized fun render(grade: RapidRawGrade,metadata: RapidSourceMetadata): Bitmap {
-        val packed=parameters(grade,metadata)
+    @Synchronized fun render(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): Bitmap {
+        val packed=parameters(grade,metadata,overlay)
         val bitmap=Bitmap.createBitmap(outputWidth,outputHeight,Bitmap.Config.ARGB_8888)
         try { nativeRender(handle,packed,bitmap) } catch(failure: Throwable) { bitmap.recycle(); throw failure }; return bitmap
+    }
+    /** Reference colour for a colour or luminance mask at a pixel of the uploaded frame. */
+    @Synchronized fun pick(x: Int,y: Int): FloatArray { check(handle!=0L); return nativePick(handle,x,y) }
+    /** Attach a presentation surface (takes its own ANativeWindow reference). */
+    @Synchronized fun attachSurface(surface: android.view.Surface): Boolean {
+        check(handle!=0L); return nativeAttachSurface(handle,surface)==1
+    }
+    @Synchronized fun detachSurface() { if(handle!=0L) nativeDetachSurface(handle) }
+    @Synchronized fun setSurfaceSize(width: Int,height: Int) {
+        if(handle!=0L && width>0 && height>0) nativeSetSurfaceSize(handle,width,height)
+    }
+    /** Grade and present to the attached surface. False = no usable surface now. */
+    @Synchronized fun renderSurface(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): Boolean {
+        val packed=parameters(grade,metadata,overlay)
+        return nativeRenderSurface(handle,packed)==1
     }
     @Synchronized fun writeP010(grade: RapidRawGrade,metadata: RapidSourceMetadata,image: android.media.Image,outputWidth: Int,outputHeight: Int) {
         val packed=parameters(grade,metadata)
@@ -50,6 +87,43 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
     @Synchronized override fun close() { if(handle!=0L) { nativeClose(handle); handle=0 } }
     companion object {
         init { System.loadLibrary("rapidrawhost") }
+        @Volatile private var warmed = false
+        /** Compiles the shared device's pipelines once at app startup, so the
+         *  first editor frame does not stall on shader compilation. [onProgress]
+         *  reports staged completion (0..1) for the startup screen; failures
+         *  are ignored here — a later real render surfaces them. */
+        fun warmUp(onProgress: (Float) -> Unit = {}) {
+            synchronized(this) {
+                if (warmed) {
+                    onProgress(1f)
+                    return
+                }
+                warmed = true
+            }
+            try {
+                onProgress(0.1f)
+                RapidComputeSession(64, 64).use { compute ->
+                    onProgress(0.4f)
+                    // Compile DualGreen + calibration pipelines too (first real
+                    // Bayer upload otherwise stalls on them for seconds).
+                    val blob = android.hardware.HardwareBuffer.create(64 * 64 * 2, 1, 0x21, 1,
+                        android.hardware.HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
+                    try {
+                        val identity = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+                        val metadata = compute.uploadBayerFrame(blob, intArrayOf(0, 1, 2, 3),
+                            floatArrayOf(0f, 0f, 0f, 0f), 65535f, identity, identity, floatArrayOf(1f, 1f, 1f))
+                        compute.render(RapidDefaults.schema.defaults(), metadata).recycle()
+                    } finally { blob.close() }
+                    onProgress(0.7f)
+                    compute.uploadLinearFrame(chart(64, 64), true)
+                    onProgress(0.85f)
+                    compute.render(RapidDefaults.schema.defaults(), RapidSourceMetadata(true, 6504.0, 0.0)).recycle()
+                }
+            } catch (failure: Throwable) {
+                android.util.Log.w("RapidComputeSession", "GPU warmup failed", failure)
+            }
+            onProgress(1f)
+        }
         fun chart(width: Int,height: Int): ByteBuffer = ByteBuffer.allocateDirect(width*height*8).order(ByteOrder.LITTLE_ENDIAN).apply {
             for(y in 0 until height) for(x in 0 until width) {
                 putShort(android.util.Half.toHalf(x.toFloat()/(width-1).coerceAtLeast(1)*2f))
@@ -59,6 +133,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
             }; flip()
         }
         @JvmStatic private external fun nativeUploadBayer(handle: Long,source: HardwareBuffer,width: Int,height: Int,channels: IntArray,levels: FloatArray,white: Float,a: FloatArray,d65: FloatArray,neutral: FloatArray): DoubleArray
+        @JvmStatic private external fun nativePick(handle: Long,x: Int,y: Int): FloatArray
         @JvmStatic private external fun nativeConfigure(handle: Long,json: ByteArray,coordinateScale: Float,raw: Boolean): IntArray
         @JvmStatic private external fun nativeCreate(width: Int,height: Int): Long
         @JvmStatic private external fun nativeClose(handle: Long)
@@ -66,5 +141,9 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         @JvmStatic private external fun nativeUploadCamera(handle: Long,source: HardwareBuffer,a: FloatArray,d65: FloatArray,neutral: FloatArray): DoubleArray
         @JvmStatic private external fun nativeRender(handle: Long,parameters: ByteBuffer,bitmap: Bitmap)
         @JvmStatic private external fun nativeP010(handle: Long,parameters: ByteBuffer,image: android.media.Image,outputWidth: Int,outputHeight: Int)
+        @JvmStatic private external fun nativeAttachSurface(handle: Long,surface: android.view.Surface): Int
+        @JvmStatic private external fun nativeDetachSurface(handle: Long)
+        @JvmStatic private external fun nativeSetSurfaceSize(handle: Long,width: Int,height: Int)
+        @JvmStatic private external fun nativeRenderSurface(handle: Long,parameters: ByteBuffer): Int
     }
 }

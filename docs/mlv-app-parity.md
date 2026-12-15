@@ -1,11 +1,11 @@
 > Historical checkpoint; superseded by the AI-free MHC/RapidRAW delivery in [rapidraw-engine.md](rapidraw-engine.md).
 
-> Historical report: superseded by the current MHC/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
+> Historical report: superseded by the current DualGreen/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
 
 
 # MLV-App parity
 
-> **Historical checkpoint.** This document records parity tests for the retired MLV-App processing backend. It is retained for engineering history and must not be used as current architecture or release acceptance. The app now uses the MHC/RapidRAW renderer; see [RapidRAW engine](rapidraw-engine.md).
+> **Historical checkpoint.** This document records parity tests for the retired MLV-App processing backend. It is retained for engineering history and must not be used as current architecture or release acceptance. The app now uses the DualGreen/RapidRAW renderer; see [RapidRAW engine](rapidraw-engine.md).
 
 The results below describe only the source pin, host build, Android build and test commands recorded at this checkpoint.
 

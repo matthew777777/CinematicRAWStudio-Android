@@ -2,7 +2,7 @@
 //
 // A .CRAW take as CinemaDNG: per-frame DNG files and one WAV file, used by
 // craw2dng and craw_mount. Accepts both the SPEC.md META layout
-// ("sensor"/"lens"/"video") and the flat RawLens keys (blackLevel,
+// ("sensor"/"lens"/"video") and a flat key layout (blackLevel,
 // colorMatrix1, sensorArrangment, ...).
 #pragma once
 
@@ -10,6 +10,7 @@
 
 #include "Json.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -24,6 +25,8 @@ struct ClipInfo {
     std::array<double, 4> black{0, 0, 0, 0};  // 2x2 row-major
     double white = 65535;
     std::vector<double> colorMatrix1, colorMatrix2, forwardMatrix1, forwardMatrix2, calibration1, calibration2;
+    std::array<double, 3> neutral{1, 1, 1};  // container white_point (camera RGB of white), if recorded
+    bool neutralKnown = false;
     int illuminant1 = 21, illuminant2 = 17;
     int orientationDeg = 0;
     double fpsNum = 30, fpsDen = 1;
@@ -35,6 +38,16 @@ struct AudioInfo {
     int channels = 0;
     uint32_t sampleRate = 0;
     uint64_t frames = 0;  // per channel
+};
+
+// SPEC 2.1 noise model of one frame, in codes: variance at code x of cell i
+// (cell order (0,0), (0,1), (1,0), (1,1); R, G, B, unused for RGB frames) is
+// readVar[i] + gain[i] * max(0, x - black[i]).
+struct FrameNoise {
+    bool valid = false;
+    std::array<double, 4> readVar{}, gain{}, black{};
+    std::string source;  // "measured", "estimated" or "platform"
+    double variance(double x, int cell) const { return readVar[cell] + gain[cell] * std::max(0.0, x - black[cell]); }
 };
 
 // Everything needed to develop one frame (see CinematicRAWStudio-TUI).
@@ -50,6 +63,10 @@ struct RawFrame {
     // Lens shading: gains per point, colour order R, Gr, Gb, B; empty = none.
     uint16_t shadingColumns = 0, shadingRows = 0;
     std::vector<float> shadingGains;
+    FrameNoise noise;  // SPEC 2.1; invalid when the take records none
+    // SPEC 2.2: untrusted pixels as {x, y}, sorted by row, then column. Mosaic
+    // samples, or RGB pixels (width / 2 x height / 2) for RGB frames.
+    std::vector<std::array<uint32_t, 2>> hotPixels;
 };
 
 class Clip {
@@ -71,6 +88,11 @@ public:
 
     // Decoded CFA samples plus per-frame levels, white balance and lens shading.
     RawFrame frameRaw(size_t i, unsigned threads = 1) const;
+
+    // Per-frame levels, white balance and lens shading only; pixels stay
+    // encoded. For open-time metadata (ISO, neutral) that must not pay a
+    // full frame decode. Width/height/cfa come from the frame header.
+    RawFrame frameMeta(size_t i) const;
 
     // Size of every padded DNG of this clip (all frames share dimensions).
     uint64_t paddedDngSize(uint32_t padTo) const;
@@ -101,6 +123,9 @@ public:
 private:
     unsigned codedBitDepth_ = 16;
     void init();
+    void fillFrameMeta(const json::Value& fm, RawFrame& out) const;
+    void fillNoise(const json::Value& fm, RawFrame& out) const;
+    void fillHotPixels(const json::Value& fm, RawFrame& out) const;
     struct AudioPart { uint64_t wavOffset; const uint8_t* data; size_t size; };
     struct Shading { uint16_t columns = 0, rows = 0; std::vector<float> gains; };
 
@@ -110,6 +135,8 @@ private:
     std::vector<AudioPart> audioParts_;
     std::vector<uint8_t> wavHeader_;
     std::map<uint32_t, Shading> shading_;
+    json::Value noiseModel_, noiseProfile_;  // META sensor.noise_model / noise_profile (SPEC 2.1)
+    std::vector<std::array<uint32_t, 2>> hotPixels_;  // META sensor.hot_pixels (SPEC 2.2)
     uint32_t width_ = 0, height_ = 0;
     bool rgb_ = false;  // frames carry RGB cells (SPEC 3.8)
     unsigned packBits_ = 16;  // DNG BitsPerSample

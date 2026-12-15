@@ -10,10 +10,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FileUpload
@@ -23,12 +28,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.matthew.crs.project.ExportQueue
+import com.matthew.crs.rapidraw.RapidComputeSession
+import com.matthew.crs.rapidraw.SurfacePreview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Top-level places (bottom navigation); the editor and a project open full screen over them. */
 enum class Tab(val title: String) { Library("Library"), Projects("Projects"), Exports("Exports") }
@@ -58,6 +71,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        SurfacePreview.enabled = intent.getBooleanExtra("crs_surface", SurfacePreview.enabled)
         intent.data?.let { viewRequest.value = it.toString() }
         intent.getStringExtra(EXTRA_TAB)?.let { tabRequest.value = it }
     }
@@ -68,6 +82,10 @@ class MainActivity : ComponentActivity() {
             tabRequest.value = intent?.getStringExtra(EXTRA_TAB)
         }
         getExternalFilesDir(null)  // app storage for proxies and exports (created on first launch)
+        // Opt-in stage diagnostics for adb profiling (--ez crs_timing true).
+        PipelineTiming.enabled = intent?.getBooleanExtra("crs_timing", false) == true
+        SurfacePreview.enabled = intent?.getBooleanExtra("crs_surface", true) != false
+        if (PipelineTiming.enabled) android.util.Log.i("PipelineTiming", "enabled=true")
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -93,6 +111,14 @@ class MainActivity : ComponentActivity() {
                 var tab by rememberSaveable { mutableStateOf(Tab.Library) }
                 var open by rememberSaveable { mutableStateOf<String?>(null) }
                 var projectId by rememberSaveable { mutableStateOf<String?>(null) }
+                // GPU pipeline compilation runs once at startup behind this
+                // screen; later editor opens reuse the compiled pipelines.
+                var warmed by remember { mutableStateOf(false) }
+                var warmProgress by remember { mutableFloatStateOf(0f) }
+                LaunchedEffect(Unit) {
+                    withContext(Dispatchers.IO) { RapidComputeSession.warmUp { warmProgress = it } }
+                    warmed = true
+                }
                 val requested = viewRequest.value
                 LaunchedEffect(requested) {
                     if (requested != null) { open = requested; projectId = null; viewRequest.value = null }
@@ -109,7 +135,9 @@ class MainActivity : ComponentActivity() {
                         notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 }
                 val uri = open
-                when {
+                if (!warmed) {
+                    WarmupScreen(warmProgress)
+                } else when {
                     rapidPreview -> com.matthew.crs.rapidraw.RapidEditorScreen(onBack = { rapidPreview = false; rapidSource = null }, source = rapidSource?.let(Uri::parse))
                     projectId != null -> {
                         BackHandler { projectId = null }
@@ -135,6 +163,20 @@ class MainActivity : ComponentActivity() {
                 }
                 com.matthew.crs.project.CompactOriginalRemovalPrompt()
             }
+        }
+    }
+}
+
+/** Startup screen shown while GPU pipelines compile on first launch. */
+@Composable
+private fun WarmupScreen(progress: Float) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+            Text("Cinematic RAW Studio", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(24.dp))
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(0.6f))
+            Spacer(Modifier.height(12.dp))
+            Text("Preparing graphics…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

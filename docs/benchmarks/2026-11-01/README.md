@@ -5,7 +5,7 @@
 This report is retained so the earlier measurements and the reasons for the renderer change remain auditable. Do not compare its numbers directly with later reports unless the device, build, source footage and timing boundaries match.
 
 
-> Historical report: superseded by the current MHC/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
+> Historical report: superseded by the current DualGreen/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
 
 
 Device: Xiaomi `25080RABDG`. Bayer source: 4080x2040, 30 fps.

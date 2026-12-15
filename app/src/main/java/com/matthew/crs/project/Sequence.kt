@@ -66,13 +66,13 @@ data class SequenceProject(
     }
     fun validated(): SequenceProject {
         require(version == 2) { "Unsupported project version $version" }
-        require(name.isNotBlank() && width in 16..4096 && height in 16..4096 && width % 2 == 0 && height % 2 == 0)
+        require(name.isNotBlank() && width in 16..4096 && height in 16..4096 && width % 2 == 0 && height % 2 == 0) { "Project size ${width}x$height is outside 16..4096 even dimensions" }
         require(assets.map { it.id }.distinct().size == assets.size)
         require(tracks.map { it.id }.distinct().size == tracks.size)
         require(clips.map { it.id }.distinct().size == clips.size)
         assets.forEach { a ->
             require(a.durationUs in 1..86_400_000_000L && a.uri.isNotBlank())
-            if (a.kind == AssetKind.CRAW) require(a.frames > 0 && a.fps.isFinite() && a.fps > 0 && a.width > 0 && a.height > 0)
+            if (a.kind == AssetKind.CRAW) require(a.frames > 0 && a.fps.isFinite() && a.fps > 0 && a.width > 0 && a.height > 0) { "Unreadable source ${a.name}" }
         }
         tracks.forEach { require(it.gain.isFinite() && it.gain in 0f..4f) }
         clips.forEach { c ->
@@ -137,6 +137,13 @@ data class SequenceProject(
         val members = linked(id).map { it.id }.toSet()
         return copy(clips = clips.filterNot { it.id in members }).validated()
     }
+}
+
+/** Project canvas for a source: its own size, scaled down proportionally to the
+ *  validated 4096px limit (8K still bursts would otherwise fail validation). */
+fun projectSizeFor(width: Int, height: Int): Pair<Int, Int> {
+    val scale = minOf(1.0, 4096.0 / maxOf(width, height).coerceAtLeast(1))
+    return ((width * scale).toInt() and -2).coerceAtLeast(16) to ((height * scale).toInt() and -2).coerceAtLeast(16)
 }
 
 data class VideoSample(val clip: SequenceClip, val asset: SourceAsset, val sourceFrame: Int)

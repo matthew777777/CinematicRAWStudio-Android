@@ -95,7 +95,7 @@ object SequenceExporter {
             OriginalDngExporter.export(context, snapshot, destination, progress)
             return@withContext
         }
-        require(settings.output == ExportOutput.MP4) { "Use the whole-take Compact conversion action" }
+        require(settings.output == ExportOutput.MP4) { "Use the whole-take conversion action" }
         val project = settings.output(snapshot)
         val encoder = settings.encoder(snapshot) ?: error("This device cannot encode these settings. Choose another codec, resolution, or bitrate.")
         val folder = File(context.cacheDir, "sequence-export-${UUID.randomUUID()}").apply { mkdirs() }

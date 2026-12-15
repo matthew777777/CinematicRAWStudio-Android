@@ -4,7 +4,7 @@
 
 This report is useful for understanding the old pipeline's costs and why it was replaced. Do not compare its frame rates with current measurements without matching source frames, build type, device state and timing boundaries.
 
-> Historical report: superseded by the current MHC/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
+> Historical report: superseded by the current DualGreen/RapidRAW renderer. Removed-backend instructions, architecture and measurements below must not be used as current implementation or performance acceptance. See `docs/rcd-history-removal-2026-11-10.md`.
 
 
 `PipelineTiming` is disabled by default. Headless instrumentation enables it

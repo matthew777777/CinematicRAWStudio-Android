@@ -7,6 +7,8 @@ import com.matthew.crs.rapidraw.*
 
 import android.content.Intent
 import android.net.Uri
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -27,6 +29,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,6 +47,7 @@ fun SequenceScreen(id: String, onBack: () -> Unit) {
     var error by remember(id) { mutableStateOf<String?>(null) }
     LaunchedEffect(id) {
         try { loaded = withContext(Dispatchers.IO) { ProjectStore.load(context, id) } }
+        catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "Cannot open project" }
     }
     val initial = loaded
@@ -74,7 +78,13 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
     LaunchedEffect(ExportQueue.running) { if (ExportQueue.running) s.player.releaseForExport() else s.player.seek(s.player.index) }
     val p = s.project
     val selected = s.selected
+    val grading = remember(s) { GradeTools(s.player, scope) }
+    fun setGrade(id: String, grade: RapidRawGrade) = s.edit { project -> project.copy(clips = project.clips.map { if (it.id == id) it.copy(grade = RapidGradeSnapshot(grade.encode())) else it }) }
     var inspect by rememberSaveable { mutableStateOf(true) }
+    // The picture shows mask handles only for the clip that is under the playhead.
+    val graded = selected?.takeIf { inspect && s.inspectorGrade && it.legacyGrade == null && SequenceSchedule(p).videoAt(p.rate.time(s.player.index))?.clip?.id == it.id }
+    val gradedValue = remember(graded?.grade) { graded?.grade?.grade() }
+    grading.Sync(gradedValue)
     var export by remember { mutableStateOf(false) }
     var library by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
@@ -113,7 +123,8 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                     val replacement = withContext(Dispatchers.IO) { if (old.kind == AssetKind.CRAW) ProjectMedia.importRaw(context, uri) else ProjectMedia.importAudio(context, uri) }
                     s.edit { project -> project.copy(assets = project.assets.filterNot { it.id == old.id } + replacement,
                         clips = project.clips.map { if (it.assetId == old.id) it.copy(assetId = replacement.id) else it }) }
-                } catch (failure: Exception) { s.error = failure.message ?: "Cannot relink source" }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { s.error = failure.message ?: "Cannot relink source" }
                 finally { s.importing = false; relink = null }
             }
         }
@@ -162,8 +173,33 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
             @Composable fun Monitor(modifier: Modifier) {
                 Column(modifier) {
                     Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF070809)), contentAlignment = Alignment.Center) {
+                        if (SurfacePreview.enabled) {
+                            val updatedPlayer by rememberUpdatedState(s.player)
+                            val holderState = remember { mutableStateOf<SurfaceHolder?>(null) }
+                            AndroidView(factory = { ctx -> SurfaceView(ctx).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) { holderState.value = holder }
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { updatedPlayer.surfaceSize(width, height) }
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        if (holderState.value === holder) holderState.value = null
+                                        updatedPlayer.detachSurface()
+                                    }
+                                })
+                            } }, modifier = Modifier.fillMaxSize().padding(4.dp))
+                            LaunchedEffect(s.player, holderState.value) {
+                                val h = holderState.value
+                                if (h != null) {
+                                    s.player.attachSurface(h.surface)
+                                    s.player.surfaceSize(h.surfaceFrame.width(), h.surfaceFrame.height())
+                                }
+                            }
+                            DisposableEffect(s.player) { onDispose { s.player.detachSurface() } }
+                        }
                         val bitmap = s.player.frame
-                        if (bitmap != null) key(bitmap, s.player.index) { Image(bitmap.asImageBitmap(), "Sequence preview, frame ${s.player.index + 1}", Modifier.fillMaxSize().padding(4.dp), contentScale = ContentScale.Fit) }
+                        if (bitmap != null && !(s.player.surfaceActive && s.player.playing)) key(bitmap, s.player.index) { Image(bitmap.asImageBitmap(), "Sequence preview, frame ${s.player.index + 1}", Modifier.fillMaxSize().padding(4.dp), contentScale = ContentScale.Fit) }
+                        if (bitmap != null && graded != null && gradedValue != null && grading.section == RapidSection.Masks && !s.player.playing && !ExportQueue.running) p.asset(graded.assetId).let { asset ->
+                            Box(Modifier.fillMaxSize().padding(4.dp)) { CompositionLocalProvider(LocalRapidEditGesture provides remember(s) { RapidEditGesture(s::beginGesture, s::endGesture) }) { RapidMaskCanvas(grading, gradedValue, asset.width, asset.height, bitmap.width, bitmap.height) { setGrade(graded.id, it) } } }
+                        }
                         if (p.clips.isNotEmpty()) PreviewScopes { s.player.frame }
                         if (p.clips.isEmpty()) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.VideoLibrary, null, tint = MaterialTheme.colorScheme.primary)
@@ -181,6 +217,7 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                         FilledIconButton(onClick = { if (s.player.playing) s.player.pause() else s.player.play() }, enabled = p.clips.isNotEmpty() && !ExportQueue.running && !s.importing,
                             modifier = Modifier.size(28.dp)) { Icon(if (s.player.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (s.player.playing) "Pause sequence" else "Play sequence") }
                         IconButton(onClick = { s.player.seek(s.player.index + 1) }, enabled = s.player.index < p.frameCount - 1, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.SkipNext, "Next sequence frame", Modifier.size(18.dp)) }
+                        if (graded != null) CompareButton(grading, Modifier.size(32.dp))
                         Text(timecode((p.frameCount - 1).coerceAtLeast(0).toInt(), p.rate.fps), fontSize = 10.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
                         if (landscape) {
                             IconButton(onClick = { library = true }, enabled = !s.importing && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Add, "Takes", Modifier.size(18.dp)) }
@@ -210,7 +247,7 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                 Monitor(Modifier.weight(1f).fillMaxHeight())
                 if (showInspector) {
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ClipInspector(s, { relink = it; relinkPicker.launch(arrayOf("*/*")) }, Modifier.width((availableWidth * 0.3f).coerceIn(240.dp, 300.dp)).fillMaxHeight())
+                    ClipInspector(s, grading, ::setGrade, { relink = it; relinkPicker.launch(arrayOf("*/*")) }, Modifier.width((availableWidth * 0.3f).coerceIn(240.dp, 300.dp)).fillMaxHeight())
                 }
             } else Column(Modifier.fillMaxSize()) {
                 // Portrait: preview takes what is left; timeline and inspector have
@@ -231,7 +268,7 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                                 inspectorDp = (inspectorDp - delta / density.density).coerceIn(140f, maxInspector.value)
                             }
                         }, contentAlignment = Alignment.Center) { Box(Modifier.width(40.dp).height(3.dp).background(MaterialTheme.colorScheme.onSurfaceVariant)) }
-                    ClipInspector(s, { relink = it; relinkPicker.launch(arrayOf("*/*")) },
+                    ClipInspector(s, grading, ::setGrade, { relink = it; relinkPicker.launch(arrayOf("*/*")) },
                         if (inspectorExpanded) Modifier.fillMaxWidth().weight(1f)
                         else Modifier.fillMaxWidth().height(minOf(inspectorDp.dp, maxInspector)),
                         expanded = inspectorExpanded, onExpand = { inspectorExpanded = it })
@@ -249,13 +286,12 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ClipInspector(s: ProjectSession, relink: (SourceAsset) -> Unit, modifier: Modifier,
+private fun ClipInspector(s: ProjectSession, tools: GradeTools, setGrade: (String, RapidRawGrade) -> Unit, relink: (SourceAsset) -> Unit, modifier: Modifier,
     expanded: Boolean = false, onExpand: ((Boolean) -> Unit)? = null) {
     val c = s.selected ?: return
     val p = s.project; val asset = p.asset(c.assetId); val audio = p.track(c.trackId).kind == TrackKind.AUDIO
     var grade by s::inspectorGrade
     var resetGrade by remember(c.id) { mutableStateOf(false) }
-    var toolName by rememberSaveable { mutableStateOf(RapidSection.Basic.name) }
     Column(modifier.background(MaterialTheme.colorScheme.surface)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { grade = false }, modifier = Modifier.weight(1f)) { Text(if (audio) "Audio clip" else "Clip", color = if (!grade) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -271,14 +307,12 @@ private fun ClipInspector(s: ProjectSession, relink: (SourceAsset) -> Unit, modi
         if (grade && !audio) {
             if (c.legacyGrade != null) Text("This clip has a legacy grade. Reset it to begin grading with RapidRAW.", color = MaterialTheme.colorScheme.error)
             else {
-                val section = RapidSection.entries.firstOrNull { it.name == toolName } ?: RapidSection.Basic
-                Row(Modifier.horizontalScroll(rememberScrollState())) { RapidSection.entries.forEach { item ->
-                    FilterChip(selected = item == section, onClick = { toolName = item.name }, label = { Text(item.title) })
-                } }
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp)) {
-                    RapidPanel(section, RapidDefaults.schema, c.grade.grade(), asset.width, asset.height) { grade ->
-                        s.edit { project -> project.copy(clips = project.clips.map { if (it.id == c.id) it.copy(grade = RapidGradeSnapshot(grade.encode())) else it }) }
-                    }
+                SectionTabs(tools)
+                val value = remember(c.grade) { c.grade.grade() }
+                CompositionLocalProvider(LocalRapidEditGesture provides remember(s) { RapidEditGesture(s::beginGesture, s::endGesture) }) {
+                    key(c.id, tools.section) { Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RapidPanel(tools.section, value, asset.width, asset.height, tools) { setGrade(c.id, it) }
+                    } }
                 }
             }
         } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {

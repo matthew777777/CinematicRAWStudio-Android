@@ -22,21 +22,21 @@ internal class CrawSiblingFiles(private val context: Context,val parent: Uri) {
         val name=".compact-$jobId.partial"
         require(children().none {it.second==name}) {"A partial conversion already exists; remove or retry that job"}
         return if(parent.scheme=="file") {
-            val f=File(requireNotNull(parent.path),name);check(f.createNewFile()) {"Cannot create Compact output"};Uri.fromFile(f)
+            val f=File(requireNotNull(parent.path),name);check(f.createNewFile()) {"Cannot create the converted take"};Uri.fromFile(f)
         } else Docs.createDocument(context.contentResolver,parent,"application/octet-stream",name) ?: error("Cannot create a file next to the original take")
     }
     fun publish(partial: Uri,source: Uri,sourceName: String): Pair<Uri,String> {
         require(!sameDocument(partial,source))
         val base=sourceName.substringBeforeLast('.').ifBlank {"Take"}
         val existing=children().map {it.second.lowercase()}.toSet();var number=1
-        var name="$base.compact.craw"
-        while(name.lowercase() in existing) {number++;name="$base.compact-$number.craw"}
+        var name="$base.dense.craw"
+        while(name.lowercase() in existing) {number++;name="$base.dense-$number.craw"}
         val result=if(partial.scheme=="file") {
-            val target=File(requireNotNull(parent.path),name);check(!target.exists() && File(requireNotNull(partial.path)).renameTo(target)) {"Cannot finish the Compact filename"};Uri.fromFile(target)
-        } else Docs.renameDocument(context.contentResolver,partial,name) ?: error("This provider cannot finish the Compact file; original is unchanged")
-        check(!sameDocument(result,source)) {"Compact output must be separate from the original"}
+            val target=File(requireNotNull(parent.path),name);check(!target.exists() && File(requireNotNull(partial.path)).renameTo(target)) {"Cannot name the converted take"};Uri.fromFile(target)
+        } else Docs.renameDocument(context.contentResolver,partial,name) ?: error("This provider cannot finish the converted file; original is unchanged")
+        check(!sameDocument(result,source)) {"Converted take must be separate from the original"}
         val actual=ProjectMedia.name(context,result)
-        check(actual.endsWith(".craw",true)) {"Provider returned an invalid Compact filename"}
+        check(actual.endsWith(".craw",true)) {"Provider returned an invalid filename"}
         return result to actual
     }
     companion object {

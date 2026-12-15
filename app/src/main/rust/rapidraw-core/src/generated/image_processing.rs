@@ -1,11 +1,15 @@
-// Generated from RapidRAW 1.7, AGPL-3.0-or-later.
+// Generated from RapidRAW 1.7.3 render/uniforms.rs, options.rs, adjustment_utils.rs, AGPL-3.0-or-later. Do not edit.
 use crate::baseline_exposure::BaselineOptions;
+use crate::color_space::OutputColorSpace;
+use crate::hdr::Headroom;
 use serde_json::{Value, json};
 const BASELINE_EXPOSURE_KEY: &str = "baselineExposure";
 use crate::as_shot::AsShot;
 use crate::white_balance::{self, WhiteBalance};
 use crate::mask_generation::MaskDefinition;
-use crate::color_space::calculate_agx_matrices_glam;
+use crate::color_space::{
+    OutputTransform, TransferCurve, compression_uniform, srgb_decode, working_to_srgb,
+};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -134,18 +138,19 @@ pub struct GlobalAdjustments {
     pub vignette_center_y: f32,
     _pad_lut5: f32,
 
-    _pad_agx1: f32,
-    _pad_agx2: f32,
-    _pad_agx3: f32,
-    pub agx_pipe_to_rendering_matrix: GpuMat3,
-    pub agx_rendering_to_pipe_matrix: GpuMat3,
+    pub hdr_headroom: f32,
+    pub output_peak: f32,
+    pub display_peak: f32,
+    pub output_matrix: GpuMat3,
+    pub gamut_compression: [f32; 4],
+    pub output_transfer: [f32; 4],
     pub wb_rgb_to_lms_matrix: GpuMat3,
     pub wb_lms_to_rgb_matrix: GpuMat3,
 
-    _pad_cg1: f32,
-    _pad_cg2: f32,
-    _pad_cg3: f32,
-    _pad_cg4: f32,
+    pub source_peak: f32,
+    pub grain_shift_x: f32,
+    pub grain_shift_y: f32,
+    pub texel_scale: f32,
     pub color_grading_shadows: ColorGradeSettings,
     pub color_grading_midtones: ColorGradeSettings,
     pub color_grading_highlights: ColorGradeSettings,
@@ -166,7 +171,7 @@ pub struct GlobalAdjustments {
     pub red_curve_count: u32,
     pub green_curve_count: u32,
     pub blue_curve_count: u32,
-    _pad_end1: f32,
+    pub pixelate: f32,
     _pad_end2: f32,
     _pad_end3: f32,
     _pad_end4: f32,
@@ -177,6 +182,7 @@ pub struct GlobalAdjustments {
     pub sharpness_threshold: f32,
 
     pub monochrome: MonochromeSettings,
+    pub frame_view: [[f32; 4]; 2],
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Pod, Zeroable, Default)]
@@ -215,7 +221,7 @@ pub struct MaskAdjustments {
     pub color_grading_global: ColorGradeSettings,
     pub color_grading_blending: f32,
     pub color_grading_balance: f32,
-    _pad5: f32,
+    pub pixelate: f32,
     _pad6: f32,
 
     pub hsl: [HslColor; 8],
@@ -403,13 +409,7 @@ fn hue_to_linear_srgb(hue_degrees: f32) -> Vec3 {
         4 => Vec3::new(x, 0.0, 1.0),
         _ => Vec3::new(1.0, 0.0, x),
     };
-    srgb.map(|c| {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    })
+    srgb.map(srgb_decode)
 }
 
 fn oklab_hue_direction(hue_degrees: f32) -> Vec2 {
@@ -456,11 +456,12 @@ fn parse_monochrome_settings(
         monochrome_film_response(js_adjustments["monochromeFilm"].as_str().unwrap_or(""));
     let filtered = (film * filter).max(Vec3::ZERO);
     let filtered_sum = filtered.x + filtered.y + filtered.z;
-    let weights = if filtered_sum > 1e-4 {
-        filtered / filtered_sum
-    } else {
-        film
-    };
+    let weights = working_to_srgb().transpose()
+        * if filtered_sum > 1e-4 {
+            filtered / filtered_sum
+        } else {
+            film
+        };
 
     if mix_visible {
         let js_mix = &js_adjustments["monochromeMix"];
@@ -531,21 +532,20 @@ fn mat3_to_gpu_mat3(m: Mat3) -> GpuMat3 {
     }
 }
 
-fn calculate_agx_matrices() -> (GpuMat3, GpuMat3) {
-    let (pipe_to_rendering, rendering_to_pipe) = calculate_agx_matrices_glam();
-    (
-        mat3_to_gpu_mat3(pipe_to_rendering),
-        mat3_to_gpu_mat3(rendering_to_pipe),
-    )
-}
-
 fn get_global_adjustments_from_json(
     js_adjustments: &serde_json::Value,
     is_raw: bool,
     white_balance_gains: [f32; 3],
     baseline_exposure: f32,
-    tonemapper_override: Option<u32>,
+    render: RenderOptions,
+    source_peak: f32,
 ) -> GlobalAdjustments {
+    let RenderOptions {
+        tonemapper_override,
+        output_space,
+        headroom,
+        ..
+    } = render;
     let is_visible = |tool: &str| is_tool_active(js_adjustments, tool);
 
     let get_val = |tool: &str, key: &str, scale: f32, default: Option<f64>| -> f32 {
@@ -647,7 +647,7 @@ fn get_global_adjustments_from_json(
     };
 
     let tone_mapper = js_adjustments["toneMapper"].as_str().unwrap_or("basic");
-    let (pipe_to_rendering, rendering_to_pipe) = calculate_agx_matrices();
+    let output = OutputTransform::new(output_space, is_raw);
     let rgb_to_lms = white_balance::rgb_to_lms();
 
     let (has_lut, lut_intensity, lut_is_scene_referred) = if is_visible("lut") {
@@ -780,18 +780,27 @@ fn get_global_adjustments_from_json(
         vignette_center_y: get_val("vignette", "vignetteCenterY", 1.0, Some(0.5)),
         _pad_lut5: 0.0,
 
-        _pad_agx1: 0.0,
-        _pad_agx2: 0.0,
-        _pad_agx3: 0.0,
-        agx_pipe_to_rendering_matrix: pipe_to_rendering,
-        agx_rendering_to_pipe_matrix: rendering_to_pipe,
+        hdr_headroom: headroom.ratio(),
+        output_peak: if headroom.is_hdr() {
+            output.curve.encode(headroom.ratio())
+        } else {
+            1.0
+        },
+        display_peak: if headroom.is_hdr() {
+            TransferCurve::SRGB.encode(headroom.ratio())
+        } else {
+            1.0
+        },
+        output_matrix: mat3_to_gpu_mat3(output.matrix),
+        gamut_compression: compression_uniform(&output.compression),
+        output_transfer: output.curve.uniform(),
         wb_rgb_to_lms_matrix: mat3_to_gpu_mat3(rgb_to_lms),
         wb_lms_to_rgb_matrix: mat3_to_gpu_mat3(rgb_to_lms.inverse()),
 
-        _pad_cg1: 0.0,
-        _pad_cg2: 0.0,
-        _pad_cg3: 0.0,
-        _pad_cg4: 0.0,
+        source_peak,
+        grain_shift_x: 0.0,
+        grain_shift_y: 0.0,
+        texel_scale: 1.0,
         color_grading_shadows: if color_grading_visible {
             parse_color_grade_settings(&cg_obj["shadows"])
         } else {
@@ -840,7 +849,7 @@ fn get_global_adjustments_from_json(
         red_curve_count: red_points.len() as u32,
         green_curve_count: green_points.len() as u32,
         blue_curve_count: blue_points.len() as u32,
-        _pad_end1: 0.0,
+        pixelate: get_val("pixelate", "pixelateAmount", 1.0, None),
         _pad_end2: 0.0,
         _pad_end3: 0.0,
         _pad_end4: 0.0,
@@ -864,6 +873,7 @@ fn get_global_adjustments_from_json(
         } else {
             MonochromeSettings::default()
         },
+        frame_view: [[0.0; 4]; 2],
     }
 }
 
@@ -994,7 +1004,7 @@ fn get_mask_adjustments_from_json(
         } else {
             0.0
         },
-        _pad5: 0.0,
+        pixelate: get_val("pixelate", "pixelateAmount", 1.0),
         _pad6: 0.0,
 
         hsl: if color_mixer_visible {
@@ -1051,7 +1061,8 @@ pub fn get_all_adjustments_from_json(
         is_raw,
         white_balance::adaptation_log_gains(as_shot.white_balance, target_white_balance),
         effective_baseline_exposure(js_adjustments, as_shot, render.baseline),
-        render.tonemapper_override,
+        render,
+        as_shot.source_peak,
     );
     let mut mask_adjustments = [MaskAdjustments::default(); MAX_MASKS];
     let mut mask_count = 0;
@@ -1086,6 +1097,8 @@ pub struct RenderOptions {
     pub tonemapper_override: Option<u32>,
     pub non_raw_tonemapper_override: Option<u32>,
     pub baseline: BaselineOptions,
+    pub output_space: OutputColorSpace,
+    pub headroom: Headroom,
 }
 
 fn uses_baseline_exposure(adjustments: &Value) -> bool {
@@ -1137,6 +1150,7 @@ const LEGACY_SECTION_TOOLS: &[(&str, &[&str])] = &[
             "presence",
             "noiseReduction",
             "superResolution",
+            "shakeReduction",
             "chromaticAberration",
             "negativeConversion",
         ],
@@ -1146,6 +1160,7 @@ const LEGACY_SECTION_TOOLS: &[(&str, &[&str])] = &[
         &[
             "creative",
             "motionBlur",
+            "pixelate",
             "lensBlur",
             "relight",
             "fog",
@@ -1187,12 +1202,24 @@ pub fn is_effect_enabled(adjustments: &serde_json::Value, tool: &str, enabled_ke
     adjustments[enabled_key].as_bool().unwrap_or(false) && is_tool_active(adjustments, tool)
 }
 
-// CRS output adapter: a previously unused padding word selects our retained
-// transforms at RapidRAW's scene-linear output boundary. Zero is upstream.
+// CRS adapters in padding words that upstream leaves at zero. Zero is upstream.
 impl AllAdjustments {
+    /// 0 RapidRAW, 1 Filament AgX, 2 ACES 2.0.
     pub fn set_crs_output(&mut self, mode: u32) -> Result<(), &'static str> {
         if mode > 2 { return Err("Unknown CRS output transform"); }
-        self.global._pad_agx1 = mode as f32;
+        self.global._pad_end2 = mode as f32;
+        Ok(())
+    }
+    /// Log encoding fed to a scene-referred LUT: 0 V-Log (upstream), 1 S-Log3, 2 LogC3.
+    pub fn set_crs_lut_input(&mut self, mode: u32) -> Result<(), &'static str> {
+        if mode > 2 { return Err("Unknown LUT input encoding"); }
+        self.global._pad_end3 = mode as f32;
+        Ok(())
+    }
+    /// Tint one visible mask in the preview; `None` renders the plain picture.
+    pub fn set_crs_overlay(&mut self, layer: Option<u32>) -> Result<(), &'static str> {
+        if layer.is_some_and(|l| l >= self.mask_count) { return Err("Unknown mask overlay layer"); }
+        self.global._pad_end4 = layer.map_or(0.0, |l| l as f32 + 1.0);
         Ok(())
     }
 }

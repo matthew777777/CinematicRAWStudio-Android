@@ -1,16 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Resource binding only: all frame grading stays in the RapidRAW compute graph.
 use super::{RapidRenderer,Lut};
-use crate::mask_generation::MaskDefinition;
+use crate::mask_generation::{MaskDefinition,MaskSpace};
 use serde_json::Value;
 use std::sync::Arc;
 
-#[derive(Default)]
 pub struct RenderResources {
     pub masks:Vec<image::GrayImage>,
+    pub ranges:Option<crate::range_masks::RangeMasks>,
     pub lut:Option<Arc<Lut>>,
     lut_key:String,
     mask_key:String,
+    /// Changes whenever the bitmaps do, so unchanged masks are uploaded only once.
+    pub mask_revision:u64,
+    /// FNV-1a of the last successfully configured grade text + scale bits:
+    /// an unchanged grade is already validated and bound, so re-configuring
+    /// it every frame must not re-parse the JSON or re-stringify masks/LUTs.
+    pub configured_hash:Option<u64>,
+    /// Coordinate scale of the current source (session width / full width),
+    /// applied to each uploaded frame so configure need not re-run per frame.
+    pub source_scale:f32,
+}
+
+impl Default for RenderResources {
+    fn default() -> Self {
+        Self { masks: Vec::new(), ranges: None, lut: None, lut_key: String::new(),
+            mask_key: String::new(), mask_revision: 0, configured_hash: None, source_scale: 1.0 }
+    }
+}
+
+pub fn fnv1a(bytes:&[u8],mut hash:u64)->u64 {
+    for &byte in bytes { hash^=u64::from(byte); hash=hash.wrapping_mul(0x0000_0100_0000_01b3); }
+    hash
 }
 impl RenderResources {
     // Geometric masks do not depend on frame contents: preserve their cache across source frames.
@@ -20,9 +41,18 @@ impl RapidRenderer {
     pub fn output_size(&self)->(u32,u32) { (self.width,self.height) }
     pub fn configure(&mut self,text:&str,scale:f32,_is_raw:bool)->Result<(),String> {
         if !scale.is_finite()||scale<=0.0 {return Err("Invalid source coordinate scale".into());}
+        // Fast path: identical grade text at the same scale was already
+        // validated and its masks/LUT bound below; only the scale of a
+        // freshly uploaded frame may need reapplying.
+        let hash=fnv1a(scale.to_bits().to_le_bytes().as_slice(),fnv1a(text.as_bytes(),0xcbf2_9ce4_8422_2325));
+        if self.resources.configured_hash==Some(hash) {
+            self.resources.source_scale=scale;
+            if let Some(input)=self.input.as_mut() {input.scale=1.0/scale;}
+            return Ok(());
+        }
         let parameters:Value=serde_json::from_str(text).map_err(|e|e.to_string())?;
         if !parameters.is_object(){return Err("Invalid grade resource envelope".into());}
-        for (tool,key) in [("noiseReduction","aiDenoiseEnabled"),("negativeConversion","negativeConversionEnabled"),
+        for (tool,key) in [("noiseReduction","aiDenoiseEnabled"),("motionBlur","shakeReductionEnabled"),("negativeConversion","negativeConversionEnabled"),
             ("lensBlur","lensBlurEnabled"),("fog","fogEnabled"),("relight","relightEnabled")] {
             if crate::image_processing::is_effect_enabled(&parameters,tool,key) {return Err(format!("{tool} is outside the basic Vulkan grading toolset; reset this adjustment"));}
         }
@@ -69,11 +99,21 @@ impl RapidRenderer {
             let visible:Vec<_>=definitions.iter().filter(|m|m.visible&&!m.sub_masks.is_empty()).collect();
             if visible.len()>crate::image_processing::MAX_MASKS {return Err("Too many visible masks".into());}
             for mask in &visible { for sub in mask.sub_masks.iter().filter(|s|s.visible) {
-                if !matches!(sub.mask_type.as_str(),"radial"|"linear"|"brush"|"flow"|"all") {return Err("Only geometric/brush masks are supported in basic Vulkan grading".into());}
+                let kind=sub.mask_type.as_str();
+                if !crate::mask_raster::SHAPES.contains(&kind)&&!crate::mask_raster::RANGES.contains(&kind) {return Err(format!("{kind} masks are not available on Android"));}
             } }
-            self.resources.masks=visible.iter().map(|mask|crate::mask_raster::generate_mask_bitmap(mask,self.width,self.height,scale,(0.0,0.0),None).ok_or_else(||"Cannot rasterize selected mask".to_owned())).collect::<Result<Vec<_>,_>>()?;
-            self.resources.mask_key=mask_key;
+            let definitions:Vec<MaskDefinition>=definitions.iter().filter(|m|m.visible&&!m.sub_masks.is_empty()).cloned().collect();
+            let (masks,ranges)=crate::range_masks::generate(&self.context,&definitions,
+                MaskSpace {size:(self.width,self.height),scale,crop_offset:(0.0,0.0)},Default::default());
+            let blank=||image::GrayImage::new(self.width,self.height);
+            self.resources.masks=masks.into_iter().map(|mask|mask.unwrap_or_else(blank)).collect();
+            self.resources.ranges=ranges;
+            self.resources.mask_key=mask_key;self.resources.mask_revision+=1;
         }
+        // A half-size proxy already averaged away the finest noise level.
+        self.resources.source_scale=scale;
+        self.resources.configured_hash=Some(hash);
+        if let Some(input)=self.input.as_mut() {input.scale=1.0/scale;}
         Ok(())
     }
 }

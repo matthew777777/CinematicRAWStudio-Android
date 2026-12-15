@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 #[path="resources.rs"]
 mod resources;
-use crate::renderer::{GpuPipelines, GpuProcessor, GuidedTextures, RenderRequest};
+use crate::renderer::{GpuPipelines, GpuProcessor, GuidedCache, RenderRequest};
 use crate::image_processing::AllAdjustments;
 
 #[derive(Clone)]
@@ -11,17 +11,63 @@ pub struct GpuContext {
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<wgpu::Queue>,
     pub limits: wgpu::Limits,
+    pub adapter_name: String,
+    pub instance: Arc<wgpu::Instance>,
+    pub adapter: Arc<wgpu::Adapter>,
     pub(crate) compute: Arc<OnceLock<crate::rapid_compute::ComputePipelines>>,
     pub pipelines: Arc<OnceLock<Arc<GpuPipelines>>>,
+    pub demosaic_pipelines: Arc<OnceLock<Arc<crate::dualgreen::DualGreenPipelines>>>,
+    pub camera_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
+}
+
+/// wgpu error scopes are a single device-wide stack: pushes/pops from
+/// concurrent sessions on the shared device must never interleave, or
+/// wgpu aborts the process on a mismatched pop. Every scoped region
+/// (ours and the generated encoder's nested pair) takes this lock.
+static ERROR_SCOPES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn error_scope_lock() -> std::sync::MutexGuard<'static, ()> {
+    ERROR_SCOPES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One device per process: creating an adapter/device and translating +
+/// compiling every shader on each session made the first frame of every
+/// editor open take seconds. Sessions share the context (and its lazily
+/// compiled pipelines); per-session state stays in RapidRenderer.
+static SHARED_CONTEXT: OnceLock<Result<GpuContext, String>> = OnceLock::new();
+fn shared_context() -> Result<GpuContext, String> {
+    SHARED_CONTEXT.get_or_init(|| {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: if cfg!(target_os="android") { wgpu::Backends::VULKAN } else { wgpu::Backends::PRIMARY },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
+        })).map_err(|e| e.to_string())?;
+        let limits = adapter.limits();
+        let adapter_name = format!("{} / {:?}", adapter.get_info().name, adapter.get_info().backend);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("CRS RapidRAW compute"), required_limits: limits.clone(), ..Default::default()
+        })).map_err(|e| e.to_string())?;
+        Ok(GpuContext { device: Arc::new(device), queue: Arc::new(queue), limits, adapter_name,
+            instance: Arc::new(instance), adapter: Arc::new(adapter),
+            compute: Arc::new(OnceLock::new()), pipelines: Arc::new(OnceLock::new()),
+            demosaic_pipelines: Arc::new(OnceLock::new()), camera_pipeline: Arc::new(OnceLock::new()) })
+    }).clone()
 }
 pub struct GpuImageEntry {
     pub id: u64,
     pub texture: wgpu::Texture,
     pub texture_view: wgpu::TextureView,
     pub is_raw: u32,
-    pub guided: OnceLock<GuidedTextures>,
+    pub guided: GuidedCache,
     pub width: u32,
     pub height: u32,
+    /// Frame scale relative to the full source, for noise levels.
+    pub scale: f32,
+    /// Video: use fixed tone statistics so grades do not flicker between frames.
+    pub footage: bool,
+    /// Frames of one clip share a noise estimate.
+    pub noise_key: u64,
 }
 #[derive(Debug, Clone)]
 pub struct Lut { pub size: u32, pub data: Vec<f32> }
@@ -32,37 +78,112 @@ pub struct RapidRenderer {
     processor: GpuProcessor,
     input: Option<GpuImageEntry>,
     next_id: u64,
+    noise_key: u64,
     width: u32,
     height: u32,
     camera_source: Option<wgpu::Texture>,
-    camera_pipeline: OnceLock<wgpu::ComputePipeline>,
-    mhc: Option<crate::mhc::MhcPipeline>,
+    demosaic: Option<crate::dualgreen::DualGreenPipeline>,
     resources: resources::RenderResources,
     delivery: std::sync::Mutex<Option<crate::delivery::P010Delivery>>,
+    surface: std::sync::Mutex<Option<SurfaceState>>,
+}
+
+/// Android ANativeWindow presentation state (prototype, behind a UI flag).
+/// The window reference is owned here: attach takes the caller's +1 ref from
+/// ANativeWindow_fromSurface, detach/drop releases it after the surface is gone.
+pub struct SurfaceState {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    desired: (u32, u32),
+    pipeline: wgpu::RenderPipeline,
+    bind_layout: wgpu::BindGroupLayout,
+    uniforms: wgpu::Buffer,
+    swap_rb: bool,
+    linearize: bool,
+    window: *mut std::ffi::c_void,
+}
+// The raw window pointer is only ever touched under the surface mutex.
+unsafe impl Send for SurfaceState {}
+
+#[cfg(target_os = "android")]
+#[link(name = "android")]
+unsafe extern "C" { fn ANativeWindow_release(window: *mut std::ffi::c_void); }
+
+fn release_window(window: *mut std::ffi::c_void) {
+    #[cfg(target_os = "android")]
+    unsafe { ANativeWindow_release(window) }
+    #[cfg(not(target_os = "android"))]
+    { let _ = window; }
+}
+
+const BLIT_SHADER: &str = r#"
+struct Uniforms { fit: vec4<f32>, flags: vec4<f32> }
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> u: Uniforms;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
+    var v = vec2<f32>(-1.0, -1.0);
+    if (i == 1u) { v = vec2<f32>(3.0, -1.0); }
+    if (i == 2u) { v = vec2<f32>(-1.0, 3.0); }
+    var o: VOut;
+    o.pos = vec4<f32>(v, 0.0, 1.0);
+    o.uv = vec2<f32>(v.x * 0.5 + 0.5, 0.5 - v.y * 0.5);
+    return o;
+}
+fn lin(c: f32) -> f32 {
+    return select(c / 12.92, pow((c + 0.055) / 1.055, 2.4), c > 0.04045);
+}
+@fragment fn fs(in: VOut) -> @location(0) vec4<f32> {
+    let uv = (in.uv - u.fit.xy) / u.fit.zw;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    let dims = textureDimensions(src);
+    let c = textureLoad(src, vec2<i32>(uv * vec2<f32>(dims)), 0);
+    var col = c.rgb;
+    if (u.flags.y > 0.5) { col = vec3<f32>(lin(col.r), lin(col.g), lin(col.b)); }
+    if (u.flags.x > 0.5) { col = vec3<f32>(col.b, col.g, col.r); }
+    return vec4<f32>(col, c.a);
+}
+"#;
+
+fn make_blit(context: &GpuContext, format: wgpu::TextureFormat) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout, wgpu::Buffer) {
+    let device = &context.device;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Surface blit"), source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()) });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Surface blit layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+            wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+        ]});
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Surface blit pipeline layout"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Surface blit"), layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+        depth_stencil: None, multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
+        multiview_mask: None, cache: None });
+    let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Surface blit uniforms"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    (pipeline, layout, uniforms)
 }
 
 impl RapidRenderer {
     pub fn new(width: u32, height: u32) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: if cfg!(target_os="android") { wgpu::Backends::VULKAN } else { wgpu::Backends::PRIMARY },
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
-        })).map_err(|e| e.to_string())?;
-        let limits=adapter.limits();
-        if width==0 || height==0 || width>limits.max_texture_dimension_2d || height>limits.max_texture_dimension_2d {
+        let context=shared_context()?;
+        if width==0 || height==0 || width>context.limits.max_texture_dimension_2d || height>context.limits.max_texture_dimension_2d {
             return Err("Source dimensions exceed GPU limits".into());
         }
-        let adapter_name=format!("{} / {:?}",adapter.get_info().name,adapter.get_info().backend);
-        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label:Some("CRS RapidRAW compute"),required_limits:limits.clone(), ..Default::default()
-        })).map_err(|e|e.to_string())?;
-        let context=GpuContext {device:Arc::new(device),queue:Arc::new(queue),limits,compute:Arc::new(OnceLock::new()),pipelines:Arc::new(OnceLock::new())};
+        let adapter_name=context.adapter_name.clone();
+        let _error_scopes=error_scope_lock();
         let scope=context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let processor=GpuProcessor::new(context.clone(),width,height)?;
         if let Some(error)=pollster::block_on(scope.pop()) {return Err(error.to_string());}
-        Ok(Self { adapter_name,context,processor,input:None,next_id:1,width,height,camera_source:None,camera_pipeline:OnceLock::new(),mhc:None,resources:Default::default(),delivery:std::sync::Mutex::new(None) })
+        Ok(Self { adapter_name,context,processor,input:None,next_id:1,noise_key:0,width,height,camera_source:None,demosaic:None,resources:Default::default(),delivery:std::sync::Mutex::new(None),surface:std::sync::Mutex::new(None) })
     }
 
     /// Accept scene-linear working-space RGBA16F, not uncalibrated camera RGB.
@@ -92,45 +213,47 @@ impl RapidRenderer {
             wgpu::Extent3d{width:self.width,height:self.height,depth_or_array_layers:1});
         let view=texture.create_view(&Default::default());
         self.input=Some(GpuImageEntry{id:self.next_id,texture,texture_view:view,
-            is_raw,guided:OnceLock::new(),width:self.width,height:self.height});
+            is_raw,guided:GuidedCache::default(),width:self.width,height:self.height,
+            scale:1.0/self.resources.source_scale,footage:true,noise_key:self.noise_key});
         self.next_id=self.next_id.checked_add(1).ok_or("Source identity overflow")?;
         Ok(())
     }
 
-    /// MHC camera-linear -> RapidRAW's calibrated scene-linear working space.
+    /// Camera-linear -> RapidRAW's calibrated scene-linear working space.
     /// Matrix/WB derivation uses the unchanged upstream dual-illuminant routines.
     pub fn upload_camera(&mut self, words:&[u16],matrix_a:&[f32],matrix_d65:&[f32],neutral:&[f32]) -> Result<crate::white_balance::WhiteBalance,String> {
         self.calibrate_camera(Some(words),matrix_a,matrix_d65,neutral)
     }
     pub fn upload_bayer(&mut self, words:&[u16],channels:[i32;4],levels:[f32;4],white:f32,matrix_a:&[f32],matrix_d65:&[f32],neutral:&[f32]) -> Result<crate::white_balance::WhiteBalance,String> {
+        let _error_scopes=error_scope_lock();
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        if self.mhc.is_none() { self.mhc=Some(crate::mhc::MhcPipeline::new(&self.context,self.width,self.height)?); }
+        if self.demosaic.is_none() { self.demosaic=Some(crate::dualgreen::DualGreenPipeline::new(&self.context,self.width,self.height)?); }
         if self.camera_source.is_none() {
             self.camera_source=Some(self.context.device.create_texture(&wgpu::TextureDescriptor {
-                label:Some("MHC camera-linear source"),size:wgpu::Extent3d {width:self.width,height:self.height,depth_or_array_layers:1},
+                label:Some("Camera-linear source"),size:wgpu::Extent3d {width:self.width,height:self.height,depth_or_array_layers:1},
                 mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba16Float,
                 usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::STORAGE_BINDING|wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::COPY_SRC,view_formats:&[] }));
         }
-        self.mhc.as_ref().unwrap().run(&self.context,words,channels,levels,white,self.camera_source.as_ref().unwrap())?;
+        self.demosaic.as_ref().unwrap().run(&self.context,words,channels,levels,white,self.camera_source.as_ref().unwrap())?;
         let result=self.calibrate_camera(None,matrix_a,matrix_d65,neutral);
         if let Some(error)=pollster::block_on(scope.pop()) { return Err(error.to_string()); }
         result
     }
     fn calibrate_camera(&mut self, words:Option<&[u16]>,matrix_a:&[f32],matrix_d65:&[f32],neutral:&[f32]) -> Result<crate::white_balance::WhiteBalance,String> {
-        use crate::white_balance::{WhiteBalance,camera_to_srgb};
+        use crate::white_balance::{WhiteBalance,camera_to_working};
         use wgpu::util::DeviceExt;
         if matrix_a.len()!=9||matrix_d65.len()!=9||neutral.len()!=3||
             matrix_a.iter().chain(matrix_d65).chain(neutral).any(|v|!v.is_finite())||neutral.iter().any(|v|*v<=0.0) {
             return Err("Invalid camera calibration".into());
         }
         let (wb,matrix)=WhiteBalance::from_dual_illuminant_camera_neutral(matrix_a,matrix_d65,neutral).ok_or("Cannot resolve camera white balance")?;
-        let columns=camera_to_srgb(&matrix,neutral).ok_or("Cannot resolve camera-to-working-space matrix")?;
+        let columns=camera_to_working(&matrix,neutral).ok_or("Cannot resolve camera-to-working-space matrix")?;
         if words.is_some_and(|v|v.len()!=self.width as usize*self.height as usize*4){return Err("Camera source length mismatch".into());}
         let device=&self.context.device;let queue=&self.context.queue;
         let make=|label:&'static str,usage|device.create_texture(&wgpu::TextureDescriptor{
             label:Some(label),size:wgpu::Extent3d{width:self.width,height:self.height,depth_or_array_layers:1},
             mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba16Float,usage,view_formats:&[]});
-        let camera=self.camera_source.take().unwrap_or_else(||make("MHC camera source",wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST));
+        let camera=self.camera_source.take().unwrap_or_else(||make("Camera source",wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST));
         self.resources.reset_source();
         if self.input.as_ref().is_some_and(|i|i.width!=self.width||i.height!=self.height) {self.processor=GpuProcessor::new(self.context.clone(),self.width,self.height)?;}
         let linear=self.input.take().filter(|entry|entry.width==self.width&&entry.height==self.height).map(|entry|entry.texture).unwrap_or_else(||make("RapidRAW calibrated source",wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::STORAGE_BINDING|wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::COPY_SRC));
@@ -139,8 +262,8 @@ impl RapidRenderer {
             wgpu::Extent3d{width:self.width,height:self.height,depth_or_array_layers:1}); }
         let mut packed=Vec::new();for column in columns {packed.extend(column);packed.push(0.0f32);}
         let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("Camera calibration"),contents:bytemuck::cast_slice(&packed),usage:wgpu::BufferUsages::UNIFORM});
-        let pipeline=self.camera_pipeline.get_or_init(||{
-            let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("MHC working-space adapter"),source:wgpu::ShaderSource::Wgsl(r#"
+        let pipeline=self.context.camera_pipeline.get_or_init(||{
+            let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("Camera working-space adapter"),source:wgpu::ShaderSource::Wgsl(r#"
 struct Camera { matrix: mat3x3<f32> }
 @group(0) @binding(0) var camera: texture_2d<f32>;
 @group(0) @binding(1) var linear: texture_storage_2d<rgba16float,write>;
@@ -153,10 +276,10 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     textureStore(linear,id.xy,vec4<f32>(calibration.matrix*value.rgb,value.a));
 }
 "#.into())});
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("MHC working-space adapter"),layout:None,module:&shader,entry_point:Some("main"),compilation_options:Default::default(),cache:None})
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("Camera working-space adapter"),layout:None,module:&shader,entry_point:Some("main"),compilation_options:Default::default(),cache:None})
         });
         let camera_view=camera.create_view(&Default::default());let view=linear.create_view(&Default::default());
-        let bindings=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("MHC calibration bindings"),layout:&pipeline.get_bind_group_layout(0),entries:&[
+        let bindings=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("Camera calibration bindings"),layout:&pipeline.get_bind_group_layout(0),entries:&[
             wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&camera_view)},
             wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&view)},
             wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()}]});
@@ -164,11 +287,32 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         {let mut pass=encoder.begin_compute_pass(&Default::default());pass.set_pipeline(pipeline);pass.set_bind_group(0,&bindings,&[]);pass.dispatch_workgroups(self.width.div_ceil(8),self.height.div_ceil(8),1);}
         queue.submit(Some(encoder.finish()));
         self.input=Some(GpuImageEntry{id:self.next_id,texture:linear,texture_view:view,
-            is_raw:1,guided:OnceLock::new(),width:self.width,height:self.height});
+            is_raw:1,guided:GuidedCache::default(),width:self.width,height:self.height,
+            scale:1.0/self.resources.source_scale,footage:true,noise_key:self.noise_key});
         self.camera_source=Some(camera);self.next_id=self.next_id.checked_add(1).ok_or("Source identity overflow")?;
         Ok(wb)
     }
 
+    /// Colour and luminance masks read the current frame, so they run on every render.
+    fn range_pass<'a>(&'a self)->Option<Box<dyn Fn(&GpuImageEntry,&wgpu::TextureView)->Result<(),String>+'a>> {
+        self.resources.ranges.as_ref().map(|ranges|Box::new(move |input:&GpuImageEntry,mask:&wgpu::TextureView|
+            ranges.encode(&self.context,&input.texture_view,mask)) as Box<dyn Fn(&GpuImageEntry,&wgpu::TextureView)->Result<(),String>+'a>)
+    }
+    /// Mean mask colour around a pixel, in the 0-255 units of `range_mask.wgsl`.
+    /// Storing it keeps a colour mask on its subject while the picture moves.
+    pub fn pick(&self,x:u32,y:u32)->Result<[f32;3],String> {
+        const SIDE:u32=5;
+        use crate::color_space::{fit_gamut,srgb_decode,srgb_encode,working_to_srgb};
+        let input=self.input.as_ref().ok_or("No source frame")?;
+        if x>=self.width||y>=self.height||self.width<SIDE||self.height<SIDE {return Err("Picked point is outside the picture".into());}
+        let origin=wgpu::Origin3d {x:(x.max(SIDE/2)-SIDE/2).min(self.width-SIDE),y:(y.max(SIDE/2)-SIDE/2).min(self.height-SIDE),z:0};
+        let words=crate::renderer::read_rgba16_at(&self.context.device,&self.context.queue,&input.texture,origin,SIDE,SIDE)?;
+        let mut linear=[0f32;3];
+        for pixel in words.chunks_exact(4) {for c in 0..3 {linear[c]+=half::f16::from_bits(pixel[c]).to_f32().max(0.0)/(SIDE*SIDE) as f32;}}
+        let toned=linear.map(|v|{let e=srgb_encode(v.clamp(0.0,1.0)).powf(1.0/1.1);srgb_decode(e+(e*e*(3.0-2.0*e)-e)*0.75)});
+        let srgb=fit_gamut((working_to_srgb()*glam::Vec3::from_array(toned)).to_array(),&[None;3]);
+        Ok(srgb.map(|v|(srgb_encode(v.clamp(0.0,1.0))*255.0+0.5).floor()))
+    }
     pub fn camera_words(&self)->Result<Vec<u16>,String> {
         let camera=self.camera_source.as_ref().ok_or("No camera frame")?;
         crate::renderer::read_rgba16(&self.context.device,&self.context.queue,camera,self.width,self.height)
@@ -182,25 +326,137 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
             if lut.size<2||lut.data.len()!=expected||lut.data.iter().any(|v|!v.is_finite()){return Err("Invalid LUT resource".into());}
         }
         let input=self.input.as_ref().ok_or("No source frame uploaded")?;
+        let _error_scopes=error_scope_lock();
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result=self.processor.render_frame_gpu(input,RenderRequest{adjustments:parameters,mask_bitmaps:masks,
-            mask_cache_key:None,lut,roi:None,hsl_probe:false}).and_then(|frame|
+            mask_cache_key:Some(self.resources.mask_revision),lut,roi:None,hsl_probe:false},self.range_pass().as_deref()).and_then(|frame|
                 crate::renderer::read_rgba8(&self.context.device,&self.context.queue,&frame.working_texture,self.width,self.height));
         if let Some(error)=pollster::block_on(scope.pop()) {return Err(error.to_string());}
         result
     }
     pub fn render_configured8(&self,parameters:AllAdjustments)->Result<Vec<u8>,String> { self.render8(parameters,&self.resources.masks,self.resources.lut.clone()) }
+
+    /// Attach an Android ANativeWindow (ownership of one reference transfers
+    /// here on success). Replaces any previous surface.
+    pub fn attach_surface(&self, window: *mut std::ffi::c_void) -> Result<(), String> {
+        if window.is_null() { return Err("Invalid surface window".into()); }
+        let _error_scopes = error_scope_lock();
+        // Drop any existing surface FIRST: creating a second VkSurface for a
+        // window still in use aborts inside wgpu-hal (rotation recreates the
+        // SurfaceView surface while the old one may not be detached yet).
+        let mut guard = self.surface.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(old) = guard.take() { drop(old.surface); release_window(old.window); }
+        let surface = unsafe { self.context.instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(wgpu::rwh::RawDisplayHandle::Android(wgpu::rwh::AndroidDisplayHandle::new())),
+            raw_window_handle: wgpu::rwh::RawWindowHandle::AndroidNdk(
+                wgpu::rwh::AndroidNdkWindowHandle::new(std::ptr::NonNull::new(window).ok_or("Invalid surface window")?)),
+        }) }.map_err(|e| e.to_string())?;
+        let caps = surface.get_capabilities(&self.context.adapter);
+        let format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureFormat::Rgba8UnormSrgb]
+            .into_iter().find(|f| caps.formats.contains(f))
+            .or_else(|| caps.formats.first().copied()).ok_or("Surface has no formats")?;
+        let swap_rb = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let linearize = matches!(format, wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb);
+        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            wgpu::PresentMode::Mailbox
+        } else { *caps.present_modes.first().ok_or("Surface has no present modes")? };
+        let (pipeline, bind_layout, uniforms) = make_blit(&self.context, format);
+        let config = wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format,
+            width: 1, height: 1, desired_maximum_frame_latency: 2, present_mode,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto, view_formats: vec![] };
+        *guard = Some(SurfaceState { surface, config, desired: (0, 0), pipeline, bind_layout, uniforms, swap_rb, linearize, window });
+        Ok(())
+    }
+    pub fn detach_surface(&self) {
+        let old = self.surface.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        if let Some(old) = old { drop(old.surface); release_window(old.window); }
+    }
+    pub fn set_surface_size(&self, width: u32, height: u32) {
+        if width == 0 || height == 0 { return; }
+        if let Some(state) = self.surface.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+            state.desired = (width, height);
+        }
+    }
+    /// Grade and present directly to the attached surface (no readback).
+    /// Ok(false) means no usable surface right now; callers fall back to Bitmaps.
+    pub fn render_surface(&self, parameters: AllAdjustments) -> Result<bool, String> {
+        let _error_scopes = error_scope_lock();
+        let scope = self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = self.render_surface_inner(parameters);
+        if let Some(error) = pollster::block_on(scope.pop()) { return Err(error.to_string()); }
+        result
+    }
+    fn render_surface_inner(&self, parameters: AllAdjustments) -> Result<bool, String> {
+        let mut guard = self.surface.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = guard.as_mut() else { return Ok(false) };
+        if state.desired.0 == 0 || state.desired.1 == 0 { return Ok(false); }
+        if state.desired != (state.config.width, state.config.height) {
+            state.config.width = state.desired.0; state.config.height = state.desired.1;
+            state.surface.configure(&self.context.device, &state.config);
+        }
+        let input = self.input.as_ref().ok_or("No source frame")?;
+        let frame = self.processor.render_frame_gpu(input, RenderRequest { adjustments: parameters,
+            mask_bitmaps: &self.resources.masks, mask_cache_key: Some(self.resources.mask_revision),
+            lut: self.resources.lut.clone(), roi: None, hsl_probe: false }, self.range_pass().as_deref())?;
+        let acquired = match state.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                state.surface.configure(&self.context.device, &state.config);
+                match state.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+                    _ => return Ok(false),
+                }
+            }
+            _ => return Ok(false),
+        };
+        let src_aspect = self.width as f32 / self.height as f32;
+        let dst_aspect = state.config.width as f32 / state.config.height as f32;
+        let (fit_w, fit_h) = if src_aspect > dst_aspect { (1.0f32, dst_aspect / src_aspect) } else { (src_aspect / dst_aspect, 1.0f32) };
+        let uniforms: [f32; 8] = [(1.0 - fit_w) / 2.0, (1.0 - fit_h) / 2.0, fit_w, fit_h,
+            if state.swap_rb { 1.0 } else { 0.0 }, if state.linearize { 1.0 } else { 0.0 }, 0.0, 0.0];
+        self.context.queue.write_buffer(&state.uniforms, 0, bytemuck::cast_slice(&uniforms));
+        let view = acquired.texture.create_view(&Default::default());
+        let src_view = frame.working_texture.create_view(&Default::default());
+        let group = self.context.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Surface blit bindings"), layout: &state.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: state.uniforms.as_entire_binding() },
+            ]});
+        let mut encoder = self.context.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Surface blit"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None, depth_slice: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            });
+            pass.set_pipeline(&state.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.context.queue.submit(Some(encoder.finish()));
+        acquired.present();
+        Ok(true)
+    }
     pub fn render16_gpu_words(&self,parameters:AllAdjustments)->Result<Vec<u16>,String> {
+        // No outer scope of its own, but the generated encoder pushes scopes
+        // internally; keep those off other threads' scope stacks.
+        let _error_scopes=error_scope_lock();
         let input=self.input.as_ref().ok_or("No source frame")?;
         let frame=self.processor.render_frame16_gpu(input,RenderRequest {adjustments:parameters,mask_bitmaps:&self.resources.masks,
-            mask_cache_key:None,lut:self.resources.lut.clone(),roi:None,hsl_probe:false})?;
+            mask_cache_key:Some(self.resources.mask_revision),lut:self.resources.lut.clone(),roi:None,hsl_probe:false},self.range_pass().as_deref())?;
         crate::renderer::read_rgba16(&self.context.device,&self.context.queue,&frame.working_texture,self.width,self.height)
     }
     pub fn render_p010(&self,parameters:AllAdjustments,width:u32,height:u32)->Result<Vec<u8>,String> {
+        let _error_scopes=error_scope_lock();
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let input=self.input.as_ref().ok_or("No source frame")?;
         let frame=self.processor.render_frame16_gpu(input,RenderRequest {adjustments:parameters,mask_bitmaps:&self.resources.masks,
-            mask_cache_key:None,lut:self.resources.lut.clone(),roi:None,hsl_probe:false})?;
+            mask_cache_key:Some(self.resources.mask_revision),lut:self.resources.lut.clone(),roi:None,hsl_probe:false},self.range_pass().as_deref())?;
         let mut delivery=self.delivery.lock().map_err(|e|e.to_string())?;
         if delivery.as_ref().is_none_or(|d|d.width!=width||d.height!=height) { *delivery=Some(crate::delivery::P010Delivery::new(&self.context,self.width,self.height,width,height)?); }
         let view=frame.working_texture.create_view(&Default::default());
@@ -213,9 +469,11 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
             return Err("Export resource bindings are missing".into());
         }
         let input = self.input.as_ref().ok_or("No source frame uploaded")?;
+        let _error_scopes=error_scope_lock();
         let scope = self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result = self.processor.render_frame16(input, RenderRequest { adjustments: parameters,
-            mask_bitmaps: &self.resources.masks, mask_cache_key: None, lut: self.resources.lut.clone(), roi: None, hsl_probe: false });
+            mask_bitmaps: &self.resources.masks, mask_cache_key: Some(self.resources.mask_revision), lut: self.resources.lut.clone(), roi: None, hsl_probe: false },
+            self.range_pass().as_deref());
         if let Some(error) = pollster::block_on(scope.pop()) { return Err(error.to_string()); }
         result
     }
@@ -281,10 +539,16 @@ pub unsafe extern "C" fn crs_rapidraw_render16(renderer: *const RapidRenderer, p
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_upload_bayer(renderer:*mut RapidRenderer,words:*const u16,length:usize,channels:*const i32,levels:*const f32,white:f32,a:*const f32,d65:*const f32,neutral:*const f32,white_balance:*mut f64)->i32 {
-    if renderer.is_null()||words.is_null()||channels.is_null()||levels.is_null()||a.is_null()||d65.is_null()||neutral.is_null()||white_balance.is_null() {return fail("Invalid MHC input buffer".into());}
+    if renderer.is_null()||words.is_null()||channels.is_null()||levels.is_null()||a.is_null()||d65.is_null()||neutral.is_null()||white_balance.is_null() {return fail("Invalid Bayer input buffer".into());}
     let result=unsafe{&mut *renderer}.upload_bayer(unsafe{std::slice::from_raw_parts(words,length)},unsafe{std::ptr::read_unaligned(channels.cast::<[i32;4]>())},unsafe{std::ptr::read_unaligned(levels.cast::<[f32;4]>())},white,
         unsafe{std::slice::from_raw_parts(a,9)},unsafe{std::slice::from_raw_parts(d65,9)},unsafe{std::slice::from_raw_parts(neutral,3)});
     match result {Ok(wb)=>{unsafe{*white_balance=wb.temperature;*white_balance.add(1)=wb.tint;}0},Err(error)=>fail(error)}
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_pick(renderer:*const RapidRenderer,x:u32,y:u32,rgb:*mut f32)->i32 {
+    if renderer.is_null()||rgb.is_null() {return fail("Invalid pick buffers".into());}
+    match unsafe{&*renderer}.pick(x,y) {Ok(value)=>{unsafe{std::ptr::copy_nonoverlapping(value.as_ptr(),rgb,3);}0},Err(error)=>fail(error)}
 }
 
 #[unsafe(no_mangle)]
@@ -293,6 +557,29 @@ pub unsafe extern "C" fn crs_rapidraw_configure(renderer:*mut RapidRenderer,json
     let Ok(text)=std::str::from_utf8(unsafe{std::slice::from_raw_parts(json,length)}) else{return fail("Invalid resource UTF-8".into());};
     let renderer=unsafe{&mut *renderer};
     match renderer.configure(text,scale,is_raw!=0) {Ok(())=>{let(w,h)=renderer.output_size();unsafe{*dimensions=w;*dimensions.add(1)=h;}0},Err(error)=>fail(error)}
+}
+
+/// Takes ownership of one ANativeWindow reference on success (released on
+/// detach); on failure the caller keeps ownership and must release it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_attach_surface(renderer:*mut RapidRenderer,window:*mut std::ffi::c_void)->i32 {
+    if renderer.is_null()||window.is_null() {return fail("Invalid surface window".into());}
+    match unsafe{&*renderer}.attach_surface(window) {Ok(())=>1,Err(error)=>fail(error)}
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_detach_surface(renderer:*mut RapidRenderer) {
+    if !renderer.is_null() { unsafe{&*renderer}.detach_surface(); }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_set_surface_size(renderer:*mut RapidRenderer,width:u32,height:u32) {
+    if !renderer.is_null() { unsafe{&*renderer}.set_surface_size(width,height); }
+}
+/// 1 = presented, 0 = no usable surface now (fall back to Bitmap), -1 = error.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_render_surface(renderer:*const RapidRenderer,parameters:*const u8,length:usize)->i32 {
+    if renderer.is_null()||parameters.is_null()||length!=std::mem::size_of::<AllAdjustments>() {return fail("Invalid surface render buffers".into());}
+    let parameters=bytemuck::pod_read_unaligned(unsafe{std::slice::from_raw_parts(parameters,length)});
+    match unsafe{&*renderer}.render_surface(parameters) {Ok(true)=>1,Ok(false)=>0,Err(error)=>fail(error)}
 }
 
 #[unsafe(no_mangle)]

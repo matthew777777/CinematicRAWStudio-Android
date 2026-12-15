@@ -24,6 +24,38 @@ class RapidMigrationTest {
         assertEquals(0.0, migrated.number("motionBlurAmount"), 0.0)
         assertEquals(RapidSchema.VERSION, JSONObject(migrated.encode()).getInt("version"))
     }
+    @Test fun version2GradeGetsNeutralValuesForNewSettings() {
+        val old = JSONObject(RapidDefaults.schema.defaults().withValue("contrast", 12).encode())
+            .put("version", 2).put("sourceCommit", "00379017cb14f3fc398e69fa14b33b60af07c588")
+        old.remove("lutInput")
+        for (key in listOf("motionBlurFootage", "motionBlurShutter", "pixelateAmount", "shakeReductionEnabled", "video")) old.getJSONObject("parameters").remove(key)
+        val grade = RapidDefaults.schema.decode(old.toString())
+        assertEquals(12.0, grade.number("contrast"), 0.0)
+        assertEquals(0.0, grade.number("pixelateAmount"), 0.0)
+        assertEquals(LutInput.VLog, grade.lutInput)
+    }
+    @Test fun lutInputSurvivesSavingAndEdits() {
+        val grade = RapidDefaults.schema.defaults().withLutInput(LutInput.LogC3).withValue("exposure", 1.0).withOutput(RapidOutput.Aces2)
+        assertEquals(LutInput.LogC3, RapidDefaults.schema.decode(grade.encode()).lutInput)
+    }
+    @Test fun editsNeverMutateTheOriginalGrade() {
+        val base = RapidDefaults.schema.defaults().withValue("exposure", 1.0)
+        val encodedBefore = base.encode()
+        val edited = base.withValue("exposure", 2.0)
+            .withPath("colorGrading.shadows.hue", 123)
+            .withWheel(WheelRange.Shadows, RapidWheel(210.0, 35.0, -10.0))
+            .withCurve(CurveChannel.Red, listOf(RapidPoint(0.0, 0.0), RapidPoint(128.0, 200.0), RapidPoint(255.0, 255.0)))
+        assertEquals(2.0, edited.number("exposure"), 0.0)
+        assertEquals(210.0, (edited.at("colorGrading.shadows") as JSONObject).getDouble("hue"), 0.0)
+        // The source grade is unchanged, including nested objects on edited paths.
+        assertEquals(encodedBefore, base.encode())
+        assertEquals(1.0, base.number("exposure"), 0.0)
+        assertEquals(0.0, (base.at("colorGrading.shadows") as JSONObject).getDouble("hue"), 0.0)
+        assertEquals(0.0, (base.at("colorGrading.shadows") as JSONObject).getDouble("saturation"), 0.0)
+        // Mutating a returned parameters tree must not leak into the grade.
+        base.parameters().put("exposure", 9.0)
+        assertEquals(1.0, base.number("exposure"), 0.0)
+    }
     private fun source() = SourceAsset(uri="content://fixture/take",name="take.craw",kind=AssetKind.CRAW,
         durationUs=10_000_000,width=1920,height=1080,frames=300,fps=30.0,hasAudio=true)
     @Test fun everyOutputAndAllParametersSurviveProjectPersistence() {

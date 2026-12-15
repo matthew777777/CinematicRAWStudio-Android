@@ -24,10 +24,13 @@ object ProjectMedia {
         require(name.endsWith(".craw", true)) { "Choose a .craw take" }
         return CrawClip.open(context, uri)?.use { clip ->
             val i = clip.info
-            require(i.frames > 0 && i.fps > 0) { "This take has no readable frames" }
+            require(i.frames > 0) { "This take has no readable frames" }
+            // Still bursts record no frame rate (fps 0); the timeline only
+            // needs a positive rate, so fall back to 30 like CompactConverter.
+            val fps = if (i.fps > 0) i.fps else 30.0
             val asset = SourceAsset(uri = uri.toString(), name = name, kind = AssetKind.CRAW,
-                durationUs = (i.frames * 1_000_000.0 / i.fps).toLong(), width = i.width, height = i.height,
-                frames = i.frames, fps = i.fps, hasAudio = i.hasAudio, rgb = i.rgb)
+                durationUs = (i.frames * 1_000_000.0 / fps).toLong(), width = i.width, height = i.height,
+                frames = i.frames, fps = fps, hasAudio = i.hasAudio, rgb = i.rgb)
             if (i.hasAudio) {
                 val file = audioFile(context, asset); file.parentFile!!.mkdirs()
                 val temp = File(file.path + ".part")
@@ -79,12 +82,95 @@ object ProjectMedia {
 
 /** One RapidRAW Vulkan engine for scheduled playback and full-resolution exports. */
 class ProjectFrameRenderer(private val context: Context, private val proxy: Boolean = false) : AutoCloseable {
+    // CPU decode-ahead: while the render thread grades frame N, a producer
+    // thread decodes+bins upcoming frames into free slots (RapidFrameSource).
+    // Requests coalesce through a tiny mailbox: the producer always works on
+    // the newest needed frame and skips indices the audio clock has passed,
+    // instead of decoding a FIFO of stale prefetches while the renderer starves.
+    private val decodeLock = Object()
+    private val decodeQueue = ArrayDeque<Pair<com.matthew.crs.rapidraw.RapidFrameSource, Int>>()
+    @Volatile private var decodeShutdown = false
+    @Volatile private var latestDueSourceFrame = -1
+    private val decodeThread = Thread({
+        while (!decodeShutdown) {
+            val (src, index) = synchronized(decodeLock) {
+                while (decodeQueue.isEmpty() && !decodeShutdown) runCatching { decodeLock.wait() }
+                if (decodeQueue.isEmpty()) null else decodeQueue.removeFirst()
+            } ?: break
+            if (index < latestDueSourceFrame || src !== source) continue
+            runCatching { src.decodeAhead(index) }
+        }
+    }, "CrawDecode").apply { isDaemon = true; start() }
+    private fun scheduleDecode(src: com.matthew.crs.rapidraw.RapidFrameSource, index: Int) {
+        synchronized(decodeLock) {
+            if (decodeQueue.none { it.first === src && it.second == index }) {
+                if (decodeQueue.size >= 4) decodeQueue.removeFirst()
+                decodeQueue.addLast(src to index)
+            }
+            decodeLock.notify()
+        }
+    }
+    private fun prefetchNext(project: SequenceProject, frame: Long, sample: VideoSample) {
+        val src = source ?: return
+        for (ahead in 1..2) {
+            val next = SequenceSchedule(project).videoAt(project.rate.time(frame + ahead)) ?: return
+            if (next.asset.id != sample.asset.id || next.sourceFrame != sample.sourceFrame + ahead) return
+            scheduleDecode(src, next.sourceFrame)
+        }
+    }
+    /** Decode-ahead by timeline frame (used with the audio due frame, which
+     *  runs ahead of the last rendered frame while catching up). */
+    fun prefetch(project: SequenceProject, frame: Long) {
+        val src = source ?: return
+        if (assetId == null) return
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return
+        if (sample.asset.id != assetId) return
+        scheduleDecode(src, sample.sourceFrame)
+    }
+    /** The audio due frame: producer skips queued indices below this. */
+    fun noteDue(project: SequenceProject, frame: Long) {
+        if (assetId == null) return
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return
+        if (sample.asset.id == assetId) latestDueSourceFrame = sample.sourceFrame
+    }
     private var assetId: String? = null
-    private var source: com.matthew.crs.rapidraw.RapidMhcSource? = null
+    @Volatile private var source: com.matthew.crs.rapidraw.RapidFrameSource? = null
     private var compute: com.matthew.crs.rapidraw.RapidComputeSession? = null
+    // Surface presentation (prototype, SurfacePreview flag): pending until the
+    // session exists, then attached; falls back to Bitmaps on any failure.
+    @Volatile private var pendingSurface: android.view.Surface? = null
+    @Volatile private var surfaceSize: Pair<Int, Int>? = null
+    @Volatile var surfaceAttached = false
+        private set
+    fun attachSurface(surface: android.view.Surface) {
+        pendingSurface = surface
+        val session = compute ?: return
+        surfaceAttached = runCatching { session.attachSurface(surface) }.getOrDefault(false)
+        if (surfaceAttached) surfaceSize?.let { session.setSurfaceSize(it.first, it.second) }
+    }
+    fun detachSurface() {
+        pendingSurface = null
+        runCatching { compute?.detachSurface() }
+        surfaceAttached = false
+    }
+    fun setSurfaceSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        surfaceSize = width to height
+        runCatching { compute?.setSurfaceSize(width, height) }
+    }
+    fun hasSurface(): Boolean = pendingSurface != null
     private var metadata: com.matthew.crs.rapidraw.RapidSourceMetadata? = null
     private var outputs = emptyArray<Bitmap>()
     private var next = 0
+    // Immutable copies handed to Compose. Publishing a scratch buffer directly
+    // tears: the UI thread can still be drawing it while this thread clears
+    // and redraws it two frames later (visible as the preview cut in half
+    // while scrubbing sliders). Published copies must NEVER be recycled
+    // manually: Compose display lists can retain them arbitrarily long
+    // during fast scrubbing, and drawing a recycled bitmap crashes. They
+    // are reclaimed by GC once Compose drops the reference.
+    private fun publish(scratch: Bitmap): Bitmap =
+        Bitmap.createBitmap(scratch, 0, 0, scratch.width, scratch.height)
     private data class CachedFrame(val bitmap: Bitmap, val metadata: com.matthew.crs.rapidraw.RapidSourceMetadata)
     private val cache = object : LinkedHashMap<String, CachedFrame>(16, .75f, true) {}
     private var cachedGrade: String? = null
@@ -112,14 +198,28 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         check(sample.clip.legacyGrade == null) { "${sample.asset.name} has a legacy grade. Reset its grade to render with RapidRAW." }
         if (assetId != sample.asset.id) {
             closeSource()
-            val opened = com.matthew.crs.rapidraw.RapidMhcSource.open(context, Uri.parse(sample.asset.uri), proxy)
+            val opened = com.matthew.crs.rapidraw.RapidFrameSource.open(context, Uri.parse(sample.asset.uri), proxy)
             source = opened
-            compute = com.matthew.crs.rapidraw.RapidComputeSession(opened.width, opened.height)
+            val created = com.matthew.crs.rapidraw.RapidComputeSession(opened.width, opened.height)
+            compute = created
             assetId = sample.asset.id
+            pendingSurface?.let { pending ->
+                surfaceAttached = runCatching { created.attachSurface(pending) }.getOrDefault(false)
+                if (surfaceAttached) surfaceSize?.let { created.setSurfaceSize(it.first, it.second) }
+            }
         }
-        metadata = source!!.upload(sample.sourceFrame, compute!!)
+        metadata = PipelineTiming.measure("preview.decode_upload") { source!!.upload(sample.sourceFrame, compute!!) }
     }
-    fun render(project: SequenceProject, frame: Long): Bitmap {
+    /** What the monitor shows besides the saved grade; never part of an export. */
+    data class View(val overlayMask: String? = null, val original: Boolean = false)
+    private fun viewGrade(clip: SequenceClip, view: View) =
+        if (view.original) com.matthew.crs.rapidraw.RapidDefaults.schema.defaults(clip.grade.grade().output) else clip.grade.grade()
+    private var renderCount = 0
+    fun render(project: SequenceProject, frame: Long, view: View = View(), cacheable: Boolean = true): Bitmap {
+        if (PipelineTiming.enabled && ++renderCount % 30 == 0) {
+            android.util.Log.i("PipelineTiming", PipelineTiming.snapshot())
+            PipelineTiming.reset()
+        }
         val monitorScale = if (proxy) minOf(1.0, 1280.0 / maxOf(project.width, project.height)) else 1.0
         val monitorWidth = (project.width * monitorScale).toInt().coerceAtLeast(2)
         val monitorHeight = (project.height * monitorScale).toInt().coerceAtLeast(2)
@@ -128,23 +228,61 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             outputs = Array(2) { Bitmap.createBitmap(monitorWidth, monitorHeight, Bitmap.Config.ARGB_8888) }
         }
         val out = outputs[next]; next = 1 - next
-        val canvas = Canvas(out); canvas.drawColor(Color.BLACK)
-        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return out
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: run {
+            Canvas(out).drawColor(Color.BLACK); return publish(out)
+        }
         check(sample.clip.legacyGrade == null) { "Reset this clip's legacy grade before rendering" }
-        val key = "${sample.asset.uri}:${sample.sourceFrame}:${gradeHash(sample.clip.grade.encoded)}"
+        val key = "${sample.asset.uri}:${sample.sourceFrame}:${gradeHash(sample.clip.grade.encoded)}:$view"
         val cached = if (proxy) cache[key] else null
         val bitmap = if (cached != null) { metadata = cached.metadata; cached.bitmap } else {
             prepare(sample)
-            compute!!.render(sample.clip.grade.grade(), metadata!!).also { cacheFrame(key, it, metadata!!) }
+            viewGrade(sample.clip, view).let { grade ->
+                PipelineTiming.measure("preview.grade_readback") {
+                    compute!!.render(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) })
+                }
+            }.also { if (cacheable) cacheFrame(key, it, metadata!!) }
         }
+        if (!cacheable && proxy) prefetchNext(project, frame, sample)
+        // Fresh playback frames that already fit the monitor publish directly:
+        // no Canvas scale and no extra copy. Ownership passes to Compose;
+        // like publish() copies, these must never be recycled here.
+        if (cached == null && !cacheable && bitmap.width <= out.width && bitmap.height <= out.height &&
+            kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - out.width.toFloat() / out.height) <= 0.02f * (out.width.toFloat() / out.height)) {
+            return bitmap
+        }
+        val canvas = Canvas(out); canvas.drawColor(Color.BLACK)
         try {
             val scale = minOf(out.width.toFloat() / bitmap.width, out.height.toFloat() / bitmap.height)
             val width = bitmap.width * scale; val height = bitmap.height * scale
             canvas.drawBitmap(bitmap, null, RectF((out.width-width)/2, (out.height-height)/2,
                 (out.width+width)/2, (out.height+height)/2), paint)
         } finally { if (cached == null && (!proxy || cache[key]?.bitmap !== bitmap)) bitmap.recycle() }
-        return out
+        return PipelineTiming.measure("preview.present") { publish(out) }
     }
+    /** Grade and present directly to the attached surface. False = no usable
+     *  surface right now; callers fall back to the Bitmap path. */
+    fun renderSurface(project: SequenceProject, frame: Long, view: View = View()): Boolean {
+        if (PipelineTiming.enabled && ++renderCount % 30 == 0) {
+            android.util.Log.i("PipelineTiming", PipelineTiming.snapshot())
+            PipelineTiming.reset()
+        }
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return false
+        check(sample.clip.legacyGrade == null) { "Reset this clip's legacy grade before rendering" }
+        prepare(sample)
+        if (!surfaceAttached) {
+            val pending = pendingSurface ?: return false
+            surfaceAttached = runCatching { compute!!.attachSurface(pending) }.getOrDefault(false)
+            if (surfaceAttached) surfaceSize?.let { compute!!.setSurfaceSize(it.first, it.second) }
+            if (!surfaceAttached) return false
+        }
+        val grade = viewGrade(sample.clip, view)
+        return PipelineTiming.measure("preview.grade_surface") {
+            runCatching {
+                compute!!.renderSurface(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) })
+            }.getOrElse { android.util.Log.w("ProjectFrameRenderer", "Surface render failed", it); false }
+        }
+    }
+
     fun renderP010(project: SequenceProject, frame: Long, image: android.media.Image) {
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame))
         if (sample == null) {
@@ -154,13 +292,35 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         prepare(sample)
         compute!!.writeP010(sample.clip.grade.grade(), metadata!!, image, project.width, project.height)
     }
+    /** The clip at [frame] with [grade], at most [size] px wide: LUT previews. */
+    fun preview(project: SequenceProject, frame: Long, grade: com.matthew.crs.rapidraw.RapidRawGrade, size: Int): Bitmap? {
+        prepare(SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return null)
+        val full = compute!!.render(grade, metadata!!)
+        val scaled = Bitmap.createScaledBitmap(full, size, (size.toLong() * full.height / full.width).toInt().coerceAtLeast(1), true)
+        if (scaled !== full) full.recycle()
+        return scaled
+    }
+    /** Mask reference colour at source pixel ([x], [y]) of the clip at [frame]. */
+    fun pick(project: SequenceProject, frame: Long, x: Float, y: Float): FloatArray? {
+        prepare(SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return null)
+        val scale = metadata!!.coordinateScale; val session = compute!!
+        return session.pick((x * scale).toInt().coerceIn(0, session.width - 1), (y * scale).toInt().coerceIn(0, session.height - 1))
+    }
     val asShotKelvin: Double? get() = metadata?.asShotTemperature
     private fun closeSource() {
+        runCatching { compute?.detachSurface() }; surfaceAttached = false
         compute?.close(); compute = null
         source?.close(); source = null
         metadata = null; assetId = null
     }
-    override fun close() { closeSource(); cache.values.forEach { it.bitmap.recycle() }; cache.clear(); cacheBytes = 0; outputs = emptyArray() }
+    // Published bitmaps are deliberately not recycled here either (see
+    // publish): Compose may still be drawing the last copy while the
+    // screen tears down. Dropping references lets GC reclaim them.
+    override fun close() {
+        decodeShutdown = true
+        synchronized(decodeLock) { decodeLock.notifyAll() }
+        closeSource(); cache.values.forEach { it.bitmap.recycle() }; cache.clear(); cacheBytes = 0; outputs = emptyArray()
+    }
 }
 
 object P010Output {

@@ -8,6 +8,7 @@
 #include <craw/CodecNames.h>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace craw {
@@ -38,10 +39,11 @@ struct FrameDesc {
     Cfa cfa = Cfa::RGGB;
     uint16_t tile = 128;     // tile edge in plane samples
     uint16_t riceInit = 0;   // 0 = default noise class for bitDepth (codecs 1 and 5)
-    // 1 = CRAW Balanced (legacy CRAW-Fast; block-adaptive Rice),
+    // Use 3, 5 or 6 for new recordings; 1, 2 and 4 are deprecated (craw/CodecNames.h).
+    // 1 = CRAW Balanced — Legacy (CRAW-Fast; block-adaptive Rice),
     // 2 = CRAW Live v1 — Legacy (left prediction, fixed-width block packing),
     // 3 = CRAW Live (legacy Live v2; 4-neighbour prediction, fixed packing),
-    // 4 = CRAW Compact — Offline (tile predictor search + explicit Rice; desktop only),
+    // 4 = CRAW Compact — Legacy (tile predictor search + explicit Rice; desktop only),
     // 5 = CRAW Dense (cross-plane least-squares prediction, contextual Rice; the smallest
     //     files, at about the encode cost of codec 1),
     // 6 = CRAW Live VL (visually lossless: noise-scaled rounding, block-adaptive Rice).
@@ -71,8 +73,17 @@ void setNoiseSteps(FrameDesc& d, const NoiseModel& model, double black, uint16_t
 // camera's calibrated gain for the ISO and use the LOWER of the two.
 // Returns false, leaving `out` alone, when the frame has no usable flat areas
 // or is smaller than about 1.5 megapixels.
+// `hotPixels` (optional): `hotCount` x, y pairs of untrusted pixels (SPEC 2.2:
+// mosaic samples, or RGB pixels for Cfa::RGB); blocks holding one are skipped.
 bool estimateNoise(const uint16_t* raw, size_t strideSamples, const FrameDesc& desc, double black, uint16_t white,
-                   NoiseModel& out);
+                   NoiseModel& out, const uint32_t* hotPixels = nullptr, size_t hotCount = 0);
+
+// SPEC 2.1 noise model object for frame or META JSON, the same in every cell:
+// {"read_var":R,"gain":G,"black":B,"source":"..."}. `source` is "measured",
+// "estimated" or "platform". Store the model a codec 6 step table came from
+// in the frame's "noise_model" (see craw::jsonWithMember in craw/Writer.h).
+// Empty for a negative or non-finite model.
+std::string noiseModelJson(const NoiseModel& model, double black, const char* source);
 
 uint16_t defaultRiceInit(uint8_t bitDepth);
 

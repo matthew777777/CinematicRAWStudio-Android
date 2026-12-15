@@ -1,3 +1,4 @@
+// Generated from RapidRAW 1.7.3 effects/light.rs, AGPL-3.0-or-later. Do not edit.
 use crate::rapid_compute::{
     Bind, ComputeEncoder, Grid, Group, IMAGE_FORMAT, Out, Slot, Tex,
 };

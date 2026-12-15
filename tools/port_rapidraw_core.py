@@ -1,91 +1,94 @@
 #!/usr/bin/env python3
-"""Extract exact pinned host parameter routines into a standalone Rust core.
+"""Extract RapidRAW's parameter preparation and colour maths into the standalone core.
 
-Only adapters import metadata already resolved by CRS. No image algorithms are
-reimplemented or substituted by this generator.
+Arithmetic is upstream's. Adapters only resolve metadata, drop ICC profile
+encoding (moxcms) and add the CRS output/LUT/overlay selectors.
 """
 import argparse
 import json
-from pathlib import Path
-import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
-REF = ROOT / "third_party/rapidraw-1.7-reference/src-tauri/src"
-DEST = ROOT / "app/src/main/rust/rapidraw-core/src/generated"
+from rapidraw_port import NOTICE, commit, drop, read, remap, replace, section, untested, verify, write
+
+SELECTORS = '''
+// CRS adapters in padding words that upstream leaves at zero. Zero is upstream.
+impl AllAdjustments {
+    /// 0 RapidRAW, 1 Filament AgX, 2 ACES 2.0.
+    pub fn set_crs_output(&mut self, mode: u32) -> Result<(), &'static str> {
+        if mode > 2 { return Err("Unknown CRS output transform"); }
+        self.global._pad_end2 = mode as f32;
+        Ok(())
+    }
+    /// Log encoding fed to a scene-referred LUT: 0 V-Log (upstream), 1 S-Log3, 2 LogC3.
+    pub fn set_crs_lut_input(&mut self, mode: u32) -> Result<(), &'static str> {
+        if mode > 2 { return Err("Unknown LUT input encoding"); }
+        self.global._pad_end3 = mode as f32;
+        Ok(())
+    }
+    /// Tint one visible mask in the preview; `None` renders the plain picture.
+    pub fn set_crs_overlay(&mut self, layer: Option<u32>) -> Result<(), &'static str> {
+        if layer.is_some_and(|l| l >= self.mask_count) { return Err("Unknown mask overlay layer"); }
+        self.global._pad_end4 = layer.map_or(0.0, |l| l as f32 + 1.0);
+        Ok(())
+    }
+}
+'''
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    subprocess.run(["python3", str(ROOT / "tools/verify_rapidraw_reference.py"), "--reference", str(REF.parents[1])], check=True)
-    files, mappings = {}, []
-    def take(path, begin, end=None):
-        source = (REF / path).read_text()
-        start = source.index(begin)
-        stop = source.index(end, start) if end else len(source)
-        mappings.append(dict(upstream=path, first_line=source.count("\n", 0, start)+1,
-                             last_line=source.count("\n", 0, stop)))
-        return source[start:stop]
+    verify()
 
-    uniforms = take("render/uniforms.rs", "use crate::decode")
-    uniforms = uniforms.replace("crate::decode::", "crate::").replace(
-        "crate::masks::generation", "crate::mask_generation").replace(
-        "crate::render::color_space", "crate::color_space").replace(
-        "crate::adjustments::negative_conversion", "crate::negative_conversion")
-    uniforms = "\n".join(line for line in uniforms.splitlines()
-                           if not line.startswith(("use crate::render::adjustment_utils",
-                                                   "use crate::render::options"))) + "\n"
-    options = take("render/options.rs", "#[derive(Clone, Copy, Debug, Default, PartialEq)]",
-                   "pub fn resolve_render_options")
-    adjustments = take("render/adjustment_utils.rs", "fn uses_baseline_exposure")
-    files["image_processing.rs"] = ("// Generated from RapidRAW 1.7, AGPL-3.0-or-later.\n"
-        "use crate::baseline_exposure::BaselineOptions;\nuse serde_json::{Value, json};\n"
-        'const BASELINE_EXPOSURE_KEY: &str = "baselineExposure";\n'
-        + uniforms + options + adjustments)
-    files["color_space.rs"] = take("render/color_space.rs", "use glam")
-    files["white_balance.rs"] = take("decode/white_balance.rs", "use crate").replace(
-        "crate::render::color_space", "crate::color_space")
-    files["baseline_exposure.rs"] = take("decode/baseline_exposure.rs",
-        "#[derive(Clone, Copy, Debug, Default)]\npub struct RawExposure", "impl BaselineOptions")
-    files["as_shot.rs"] = ("use crate::baseline_exposure::RawExposure;\nuse crate::white_balance::WhiteBalance;\n"
-        + take("decode/as_shot.rs", "#[derive(Clone, Copy, Debug)]\npub struct AsShot", "fn as_shot_cache"))
-    files["negative_conversion.rs"] = ("use serde_json::Value;\nuse crate::image_processing::is_effect_enabled;\n"
-        + take("adjustments/negative_conversion.rs", "pub fn is_enabled", "pub fn effective_is_raw"))
-    source = (REF / "masks/generation.rs").read_text()
-    # Include the exact declarations and serde attributes; stop before behavior.
-    start = source.index("#[derive", source.index("use "))
-    finish = source.index("#[derive", source.index("pub struct MaskDefinition"))
-    files["mask_generation.rs"] = "// Generated from pinned RapidRAW; AGPL-3.0-or-later.\nuse serde_json::Value;\n" + source[start:finish]
-    files['image_processing.rs']+='''
-// CRS output adapter: a previously unused padding word selects our retained
-// transforms at RapidRAW's scene-linear output boundary. Zero is upstream.
-impl AllAdjustments {
-    pub fn set_crs_output(&mut self, mode: u32) -> Result<(), &'static str> {
-        if mode > 2 { return Err("Unknown CRS output transform"); }
-        self.global._pad_agx1 = mode as f32;
-        Ok(())
+    uniforms = untested(section(read("render/uniforms.rs"), "use crate::decode"))
+    uniforms = "\n".join(line for line in uniforms.splitlines() if not line.startswith(
+        ("use crate::render::adjustment_utils", "use crate::render::options"))) + "\n"
+    options = section(read("render/options.rs"), "#[derive(Clone, Copy, Debug, Default, PartialEq)]",
+                      "pub fn resolve_render_options")
+    adjustments = untested(section(read("render/adjustment_utils.rs"), "fn uses_baseline_exposure"))
+    host = remap("use crate::decode::baseline_exposure::BaselineOptions;\n"
+                 "use crate::render::color_space::OutputColorSpace;\nuse crate::render::hdr::Headroom;\n"
+                 'use serde_json::{Value, json};\nconst BASELINE_EXPOSURE_KEY: &str = "baselineExposure";\n'
+                 + uniforms + options + adjustments) + SELECTORS
+
+    color = untested(read("render/color_space.rs"))
+    color = color.replace(section(color, "use moxcms::{", "use serde::"), "")
+    color = replace(color, "    icc: Vec<u8>,\n", "")
+    color = color.replace(section(color, "        icc: working_profile()", "    }\n});"), "")
+    for item in ("fn tone_curve(self)", "fn color_profile(", "pub fn working_profile()",
+                 "pub fn working_icc_profile()", "pub fn profile(self)", "pub fn profile_with_curve(",
+                 "fn name(self)", "pub fn icc_profile(self)"):
+        color = drop(color, item)
+    color = color.replace(section(color, "    const ALL: [Self; 5]", "    pub fn rgb(self)"), "")
+
+    baseline = section(read("decode/baseline_exposure.rs"),
+                       "#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]\npub struct RawExposure",
+                       "impl BaselineOptions")
+    as_shot = section(read("decode/as_shot.rs"),
+                      "#[derive(Clone, Copy, Debug, Serialize, Deserialize)]\npub struct AsShot", "fn as_shot_cache")
+    negative = section(read("adjustments/negative_conversion.rs"), "pub fn is_enabled", "pub fn effective_is_raw")
+    serde = "use serde::{Deserialize, Serialize};\n"
+    files = {
+        "image_processing.rs": NOTICE.format(source="render/uniforms.rs, options.rs, adjustment_utils.rs") + host,
+        "color_space.rs": NOTICE.format(source="render/color_space.rs") + remap(color),
+        "hdr.rs": NOTICE.format(source="render/hdr.rs") + remap(untested(read("render/hdr.rs"))),
+        "agx.rs": NOTICE.format(source="render/agx.rs") + remap(untested(read("render/agx.rs"))),
+        "white_balance.rs": NOTICE.format(source="decode/white_balance.rs")
+            + remap(untested(read("decode/white_balance.rs"))),
+        "baseline_exposure.rs": NOTICE.format(source="decode/baseline_exposure.rs") + serde + baseline,
+        "as_shot.rs": NOTICE.format(source="decode/as_shot.rs")
+            + "use crate::baseline_exposure::RawExposure;\nuse crate::white_balance::WhiteBalance;\n" + serde + as_shot,
+        "negative_conversion.rs": NOTICE.format(source="adjustments/negative_conversion.rs")
+            + "use crate::image_processing::is_effect_enabled;\nuse serde_json::Value;\n" + negative,
+        "shaders/color.wgsl": read("shaders/color.wgsl"),
+        "../source-map.json": json.dumps(dict(commit=commit(), upstream=[
+            "render/uniforms.rs", "render/options.rs", "render/adjustment_utils.rs", "render/color_space.rs",
+            "render/hdr.rs", "render/agx.rs", "decode/white_balance.rs", "decode/baseline_exposure.rs",
+            "decode/as_shot.rs", "adjustments/negative_conversion.rs"],
+            adapters="Metadata is supplied by the caller; ICC profile encoding removed; CRS selectors use padding words."),
+            indent=2) + "\n",
     }
-}
-'''
-    mappings.append(dict(upstream="masks/generation.rs", first_line=source.count("\n",0,start)+1,
-                         last_line=source.count("\n",0,finish), output="mask_generation.rs"))
-    for name, data in files.items():
-        path = DEST / name
-        if args.check:
-            if not path.exists() or path.read_text() != data:
-                raise SystemExit(f"Generated source differs: {path}")
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(data)
-    manifest = dict(commit="00379017cb14f3fc398e69fa14b33b60af07c588", ranges=mappings,
-                    adapters="Metadata is supplied by the caller. No decoder, file-service or UI code in core.")
-    path = DEST.parent / "source-map.json"
-    if args.check:
-        assert json.loads(path.read_text()) == manifest
-    else:
-        path.write_text(json.dumps(manifest, indent=2)+"\n")
-    print("Verified" if args.check else "Generated", len(files), "unchanged host source extracts")
+    write(files, args.check)
 
 
 if __name__ == "__main__":

@@ -6,22 +6,78 @@ import android.graphics.Bitmap
 import android.media.*
 import androidx.compose.runtime.*
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** One serial owner for RAW/GPU resources; video follows the mixed audio output clock. */
 class SequencePlayer(private val context: Context, initial: SequenceProject) : AutoCloseable {
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "SequenceVideo") }
     private val generation = AtomicLong()
+    // Coalescing mailbox for seek/play tasks: while one preview renders, newer
+    // seeks replace the pending one instead of queueing a stale render each.
+    private val pendingPreview = AtomicReference<Runnable?>(null)
+    private val previewDraining = AtomicBoolean(false)
+    private fun schedulePreview(task: Runnable) {
+        pendingPreview.set(task)
+        if (previewDraining.compareAndSet(false, true)) {
+            try { executor.execute { drainPreviews() } }
+            catch (rejected: RejectedExecutionException) { previewDraining.set(false) }
+        }
+    }
+    private fun drainPreviews() {
+        try {
+            while (true) {
+                val next = pendingPreview.getAndSet(null) ?: break
+                try { next.run() } catch (failure: Throwable) { android.util.Log.w("SequencePlayer", "Preview task failed", failure) }
+            }
+        } finally {
+            previewDraining.set(false)
+            if (pendingPreview.get() != null && previewDraining.compareAndSet(false, true)) {
+                try { executor.execute { drainPreviews() } }
+                catch (rejected: RejectedExecutionException) { previewDraining.set(false) }
+            }
+        }
+    }
     private val renderer = ProjectFrameRenderer(context, proxy = true)
     @Volatile private var current = initial
     @Volatile private var sound: SequenceSound? = null
     @Volatile private var closed = false
     var frame by mutableStateOf<Bitmap?>(null); private set
+    /** True while playback presents through the SurfaceView (prototype flag). */
+    var surfaceActive by mutableStateOf(false); private set
+    fun attachSurface(surface: android.view.Surface) { renderer.attachSurface(surface) }
+    fun detachSurface() { renderer.detachSurface(); surfaceActive = false }
+    fun surfaceSize(width: Int, height: Int) { renderer.setSurfaceSize(width, height) }
     var index by mutableLongStateOf(0); private set
     var playing by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
     var busy by mutableStateOf(false); private set
     var asShotKelvin by mutableStateOf<Double?>(null); private set
+
+    private var view = ProjectFrameRenderer.View()
+    /** Mask tint and the before/after comparison; redraws only when something changed. */
+    fun show(next: ProjectFrameRenderer.View) {
+        if (next == view) return
+        view = next
+        val resume = playing
+        seek(index); if (resume) play()
+    }
+    /** Runs on the renderer's thread; null while playing, exporting or closed. */
+    private suspend fun <T> onRenderer(work: (ProjectFrameRenderer, SequenceProject, Long) -> T?): T? {
+        if (closed || playing || ExportQueue.running) return null
+        val project = current; val at = index
+        return kotlinx.coroutines.suspendCancellableCoroutine { next ->
+            executor.execute {
+                val result = if (next.isActive && !closed) runCatching { work(renderer, project, at) }
+                    .onFailure { android.util.Log.w("SequencePlayer", "Preview helper failed", it) }.getOrNull() else null
+                next.resumeWith(Result.success(result))
+            }
+        }
+    }
+    suspend fun preview(grade: com.matthew.crs.rapidraw.RapidRawGrade, size: Int): Bitmap? = onRenderer { r, p, i -> r.preview(p, i, grade, size) }
+    suspend fun pick(x: Float, y: Float): FloatArray? = onRenderer { r, p, i -> r.pick(p, i, x, y) }
 
     fun update(project: SequenceProject) {
         val resume = playing
@@ -32,14 +88,14 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
         if (closed) return
         if (ExportQueue.running) { error = "Preview is paused while exporting"; return }
         pause()
-        val project = current
+        val project = current; val shown = view
         val target = requested.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
         index = target; busy = true; error = null
         val token = generation.incrementAndGet()
-        executor.execute {
-            if (generation.get() != token || closed) return@execute
+        schedulePreview {
+            if (generation.get() != token || closed) return@schedulePreview
             try {
-                val rendered = renderer.render(project, target)
+                val rendered = renderer.render(project, target, shown)
                 if (generation.get() == token) { frame = rendered; asShotKelvin = renderer.asShotKelvin }
             } catch (failure: Exception) { if (generation.get() == token) error = failure.message ?: "Preview failed" }
             finally { if (generation.get() == token) busy = false }
@@ -48,26 +104,44 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
     fun play() {
         if (ExportQueue.running) { error = "Playback is paused while an export uses the RAW pipeline"; return }
         if (closed || playing || current.frameCount == 0L) return
-        val project = current
+        val project = current; val shown = view
         val start = if (index >= project.frameCount - 1) 0L else index
         val token = generation.incrementAndGet()
         playing = true; error = null
-        executor.execute {
-            if (generation.get() != token || closed) return@execute
+        schedulePreview {
+            if (generation.get() != token || closed) return@schedulePreview
             val audio = SequenceSound(context, project, project.rate.time(start)); sound = audio
             try {
                 audio.start()
                 var last = -1L
+                var surfaced = 0
                 while (!closed && generation.get() == token) {
                     audio.failure?.let { throw IllegalStateException(it) }
                     val time = audio.positionUs
                     if (time >= project.durationUs) break
                     val due = project.rate.frame(time).coerceAtMost(project.frameCount - 1)
                     if (due != last) {
-                        val rendered = renderer.render(project, due)
-                        if (generation.get() != token) break
-                        frame = rendered; index = due; last = due; busy = false
-                        asShotKelvin = renderer.asShotKelvin
+                        renderer.noteDue(project, due)
+                        renderer.prefetch(project, due + 1)
+                        renderer.prefetch(project, due + 2)
+                        if (com.matthew.crs.rapidraw.SurfacePreview.enabled && renderer.renderSurface(project, due, shown)) {
+                            if (generation.get() != token) break
+                            surfaceActive = true; index = due; last = due; busy = false
+                            asShotKelvin = renderer.asShotKelvin
+                            // Periodically also render a Bitmap so scopes (which
+                            // read pixels) track the surface playback at ~2 Hz.
+                            // It is not displayed while the surface is presenting.
+                            if (++surfaced % 15 == 0) {
+                                runCatching { renderer.render(project, due, shown, cacheable = false) }
+                                    .onSuccess { if (generation.get() == token) frame = it }
+                            }
+                        } else {
+                            surfaceActive = false
+                            val rendered = renderer.render(project, due, shown, cacheable = false)
+                            if (generation.get() != token) break
+                            frame = rendered; index = due; last = due; busy = false
+                            asShotKelvin = renderer.asShotKelvin
+                        }
                     } else Thread.sleep(2)
                 }
             } catch (failure: Exception) { if (generation.get() == token) error = failure.message ?: "Sequence playback failed" }
@@ -103,14 +177,20 @@ private class SequenceSound(private val context: Context, private val project: S
     private var thread: Thread? = null
     private val stamp = AudioTimestamp()
     @Volatile private var queued = 0L
+    // Monotonic latch: once the mixer thread releases the track at the end,
+    // the live reading falls back to startUs; without latching, the play
+    // loop would jump back to frame 0 and wedge there with playing=true.
+    @Volatile private var peakUs = startUs
     val positionUs: Long get() {
-        val output = track ?: return startUs
-        return runCatching {
+        val output = track
+        val computed = if (output == null) peakUs else runCatching {
             val frames = if (output.getTimestamp(stamp) && stamp.framePosition > 0) {
                 minOf(queued, stamp.framePosition + ((System.nanoTime() - stamp.nanoTime) * 48000 / 1_000_000_000L).coerceAtLeast(0))
             } else output.playbackHeadPosition.toLong() and 0xffffffffL
             startUs + frames * 1_000_000L / 48000
-        }.getOrDefault(startUs)
+        }.getOrDefault(peakUs)
+        if (computed > peakUs) peakUs = computed
+        return peakUs
     }
     fun start() {
         running = true

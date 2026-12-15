@@ -79,7 +79,8 @@ fun CinemaDngPanel(uris: List<Uri>, onDismiss: () -> Unit) {
                     ExportQueue.enqueue(context, project, ExportSettings(output = ExportOutput.ORIGINAL_CINEMA_DNG), tree.toString())
                 }
                 queued = true
-            } catch (failure: Exception) { error = failure.message ?: "Cannot prepare CinemaDNG conversion" }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message ?: "Cannot prepare CinemaDNG conversion" }
             finally { busy = false }
         }
     }

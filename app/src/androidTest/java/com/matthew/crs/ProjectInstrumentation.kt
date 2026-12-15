@@ -65,7 +65,7 @@ class ProjectInstrumentation : Instrumentation() {
             context.assets.open("rapidraw/schema.json").bufferedReader().use{it.readText()})
         val grade=schema.defaults(com.matthew.crs.rapidraw.RapidOutput.FilamentAgX)
         val dir=context.getExternalFilesDir("project-review")!!.resolve("rapidraw-source").apply{mkdirs()}
-        com.matthew.crs.rapidraw.RapidMhcSource.open(context,bayerSource(),proxy=true).use { source ->
+        com.matthew.crs.rapidraw.RapidFrameSource.open(context,bayerSource(),proxy=true).use { source ->
             com.matthew.crs.rapidraw.RapidComputeSession(source.width,source.height).use { compute ->
                 val start=System.nanoTime();val metadata=source.upload(0,compute)
                 report("Source ${source.info.width}x${source.info.height} -> ${source.width}x${source.height}; upload ${(System.nanoTime()-start)/1e6} ms; as-shot ${metadata.asShotTemperature} K / ${metadata.asShotTint}")
@@ -159,6 +159,7 @@ class ProjectInstrumentation : Instrumentation() {
         val dir = context.getExternalFilesDir("project-review")!!.apply { mkdirs() }
         val lines = mutableListOf<String>()
         fun emit(line: String) { lines.add(line); report(line) }
+        PipelineTiming.reset(); PipelineTiming.enabled = true
         for (output in listOf(RapidOutput.FilamentAgX, RapidOutput.Aces2)) {
             val grade = RapidGradeSnapshot(RapidDefaults.schema.defaults(output).encode())
             val base = SequenceProject(name = "RapidRAW benchmark", width = raw.width and -2,
@@ -166,10 +167,13 @@ class ProjectInstrumentation : Instrumentation() {
             val project = base.copy(clips = base.clips.map { it.copy(durationUs = base.rate.time(count.toLong())) }).validated()
             ProjectFrameRenderer(context, proxy = !nativePlayback).use { renderer ->
                 renderer.render(project,0)
+                PipelineTiming.reset()
                 val start = System.nanoTime()
                 repeat(count) { renderer.render(project,it.toLong()) }
                 val seconds = (System.nanoTime()-start)/1e9
                 emit("RapidRAW ${output.name} native=$nativePlayback source=${raw.width}x${raw.height} frames=$count seconds=$seconds fps=${count/seconds}; headless throughput, not display presentation")
+                emit("stage timings:\n" + PipelineTiming.snapshot())
+                PipelineTiming.reset()
             }
             if (!playbackOnly) for (codec in listOf(ExportVideoCodec.AVC,ExportVideoCodec.HEVC10)) {
                 val settings = ExportSettings(codec=codec,bitrateMbps=12)
@@ -182,6 +186,7 @@ class ProjectInstrumentation : Instrumentation() {
                 emit("RapidRAW export ${output.name} ${codec.name} ${actual.width}x${actual.height} frames=$count seconds=$seconds fps=${count/seconds}")
             }
         }
+        PipelineTiming.enabled = false
         File(dir,"rapidraw-benchmark.txt").writeText(lines.joinToString("\n"))
     }
     private suspend fun verify() {

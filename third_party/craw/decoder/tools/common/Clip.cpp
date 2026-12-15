@@ -12,7 +12,7 @@ namespace {
 
 // ---- little-endian TIFF/DNG builder ----------------------------------------
 
-enum TiffType : uint16_t { BYTE = 1, ASCII = 2, SHORT = 3, LONG = 4, RATIONAL = 5, UNDEFINED = 7, SRATIONAL = 10 };
+enum TiffType : uint16_t { BYTE = 1, ASCII = 2, SHORT = 3, LONG = 4, RATIONAL = 5, UNDEFINED = 7, SRATIONAL = 10, DOUBLE = 12 };
 
 struct Entry {
     uint16_t tag, type;
@@ -90,6 +90,27 @@ std::vector<double> numbers(const json::Value& v) {
     return out;
 }
 
+// As-shot neutral (camera RGB of white) from frame metadata. Recordings spell
+// it asShotNeutral (3 numbers); PhotonCamera writes as_shot_neutral
+// (SENSOR_NEUTRAL_COLOR_POINT rationals, R/G/B) and awb_gains as a second
+// source, from which the neutral derives as green-normalized camera gains.
+bool frameNeutral(const json::Value& fm, std::array<double, 3>& out) {
+    for (const char* key : {"asShotNeutral", "as_shot_neutral"}) {
+        const auto n = numbers(fm[key]);
+        if (n.size() == 3 && n[0] > 0 && n[1] > 0 && n[2] > 0) { out = {n[0], n[1], n[2]}; return true; }
+        if (n.size() == 4 && n[0] > 0 && n[1] > 0 && n[2] > 0 && n[3] > 0) {
+            out = {n[0], (n[1] + n[2]) / 2, n[3]}; return true;
+        }
+    }
+    const auto g = numbers(fm["awb_gains"]);  // RggbChannelVector [R, Gr, Gb, B]
+    if (g.size() == 4 && g[0] > 0 && g[1] > 0 && g[2] > 0 && g[3] > 0) {
+        const double green = (g[1] + g[2]) / 2;
+        out = {green / g[0], 1.0, green / g[3]};
+        return true;
+    }
+    return false;
+}
+
 int cfaFromName(const std::string& s) {
     std::string l;
     for (char c : s) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -107,6 +128,128 @@ std::array<int, 4> colourPositions(int cfa) {
     const int gr = (rp & 2) | (1 - (rp & 1));  // other column, red row
     const int gb = (bp & 2) | (1 - (bp & 1));
     return {rp, gr, gb, bp};
+}
+
+// ---- SPEC 2.1 noise model and 2.2 hot pixels --------------------------------
+// Malformed values count as absent: optional metadata never fails a frame.
+
+// A number, or 4 numbers (cell order); all >= 0 unless `anySign`.
+bool cells(const json::Value& v, std::array<double, 4>& out, bool anySign = false) {
+    if (v.isNumber()) {
+        if (!anySign && v.n < 0) return false;
+        out.fill(v.n);
+        return true;
+    }
+    if (!v.isArray() || v.size() != 4) return false;
+    for (size_t i = 0; i < 4; ++i) {
+        if (!v[i].isNumber() || (!anySign && v[i].n < 0)) return false;
+        out[i] = v[i].n;
+    }
+    return true;
+}
+
+// Normalised (DNG NoiseProfile: read_var = O, gain = S) -> codes.
+bool toCodes(FrameNoise& n, double white) {
+    for (size_t i = 0; i < 4; ++i) {
+        const double range = white - n.black[i];
+        if (!(range > 0)) return false;
+        n.gain[i] *= range;
+        n.readVar[i] *= range * range;
+    }
+    return true;
+}
+
+// SPEC 2.1: one model of type single, iso_table or generator, at the frame's
+// `iso` (NaN: none) -> codes. False when absent, malformed or not evaluable.
+bool evaluateNoise(const json::Value& m, double iso, const std::array<double, 4>& black, double white, FrameNoise& out) {
+    if (!m.isObject()) return false;
+    const std::string type = m["type"].str("single"), units = m["units"].str("codes");
+    if (units != "codes" && units != "normalized") return false;
+    FrameNoise n;
+    n.black = black;
+    if (!m["black"].isNull() && !cells(m["black"], n.black)) return false;
+    bool normalized = units == "normalized";
+    if (type == "single") {
+        if (!cells(m["read_var"], n.readVar) || !cells(m["gain"], n.gain)) return false;
+    } else if (type == "iso_table") {
+        const json::Value& entries = m["entries"];
+        if (!entries.isArray() || entries.size() == 0 || std::isnan(iso)) return false;
+        struct Row { double iso; std::array<double, 4> readVar, gain, black; };
+        std::vector<Row> rows;
+        for (const auto& e : entries.a) {
+            Row r{e["iso"].num(NAN), {}, {}, n.black};
+            if (!e["iso"].isNumber() || (!rows.empty() && r.iso <= rows.back().iso)) return false;
+            if (!cells(e["read_var"], r.readVar) || !cells(e["gain"], r.gain)) return false;
+            if (!e["black"].isNull() && !cells(e["black"], r.black)) return false;
+            rows.push_back(r);
+        }
+        size_t j = 0;
+        while (j < rows.size() && rows[j].iso <= iso) ++j;
+        if (j == 0 || j == rows.size()) {
+            const Row& r = rows[j ? j - 1 : 0];
+            n.readVar = r.readVar; n.gain = r.gain; n.black = r.black;
+        } else {
+            const Row& r0 = rows[j - 1];
+            const Row& r1 = rows[j];
+            const double t = (iso - r0.iso) / (r1.iso - r0.iso);
+            n.black = r0.black;
+            for (size_t k = 0; k < 4; ++k) {
+                n.readVar[k] = r0.readVar[k] + t * (r1.readVar[k] - r0.readVar[k]);
+                n.gain[k] = r0.gain[k] + t * (r1.gain[k] - r0.gain[k]);
+            }
+        }
+    } else if (type == "generator") {
+        // Android camera noise modeler (CameraITS dng_noise_model), normalised.
+        std::array<double, 4> sa, sb, oa, ob;
+        const double top = m["max_analog_iso"].num(0);
+        if (!cells(m["scale_a"], sa, true) || !cells(m["scale_b"], sb, true) || !cells(m["offset_a"], oa, true) ||
+            !cells(m["offset_b"], ob, true) || !(top > 0) || std::isnan(iso) || iso < 0)
+            return false;
+        const double d = std::max(1.0, iso / top);
+        for (size_t k = 0; k < 4; ++k) {
+            n.gain[k] = std::max(0.0, sa[k] * iso + sb[k]);
+            n.readVar[k] = std::max(0.0, oa[k] * iso * iso + ob[k] * d * d);
+        }
+        normalized = true;
+    } else {
+        return false;
+    }
+    if (normalized && !toCodes(n, white)) return false;
+    n.source = m["source"].str();
+    if (n.source != "measured" && n.source != "estimated") n.source = "platform";
+    n.valid = true;
+    out = n;
+    return true;
+}
+
+// Camera2 SENSOR_NOISE_PROFILE / DNG NoiseProfile per cell: [[S, O] x 4], the
+// flat S0, O0, S1, O1, ... spelling, or one pair for all cells.
+bool profilePairs(const json::Value& v, std::array<std::array<double, 2>, 4>& out) {
+    if (!v.isArray()) return false;
+    std::vector<double> flat;
+    for (const auto& e : v.a) {
+        if (e.isNumber()) flat.push_back(e.n);
+        else if (e.isArray() && e.size() == 2 && e[0].isNumber() && e[1].isNumber()) { flat.push_back(e[0].n); flat.push_back(e[1].n); }
+        else return false;
+    }
+    if (flat.size() == 2) flat = {flat[0], flat[1], flat[0], flat[1], flat[0], flat[1], flat[0], flat[1]};
+    if (flat.size() != 8) return false;
+    for (size_t i = 0; i < 4; ++i) {
+        if (flat[2 * i] < 0 || flat[2 * i + 1] < 0) return false;
+        out[i] = {flat[2 * i], flat[2 * i + 1]};
+    }
+    return true;
+}
+
+// [[x, y], ...] with non-negative integer coordinates; other entries are skipped.
+void appendHotPixels(const json::Value& v, std::vector<std::array<uint32_t, 2>>& out) {
+    if (!v.isArray()) return;
+    for (const auto& e : v.a) {
+        if (!e.isArray() || e.size() != 2 || !e[0].isNumber() || !e[1].isNumber()) continue;
+        const double x = e[0].n, y = e[1].n;
+        if (x < 0 || y < 0 || x > 4294967295.0 || y > 4294967295.0 || x != std::floor(x) || y != std::floor(y)) continue;
+        out.push_back({static_cast<uint32_t>(x), static_cast<uint32_t>(y)});
+    }
 }
 
 }  // namespace
@@ -152,6 +295,9 @@ void Clip::init() {
     if (black.size() == 1) black.assign(4, black[0]);
     if (black.size() == 4) std::copy(black.begin(), black.end(), info_.black.begin());
     info_.white = sensor["white_level"].num(meta["whiteLevel"].num(info_.white));
+    noiseModel_ = sensor["noise_model"];
+    noiseProfile_ = sensor["noise_profile"].isArray() ? sensor["noise_profile"] : meta["noiseProfile"];
+    appendHotPixels(sensor["hot_pixels"], hotPixels_);
     auto pick = [&](const char* spec, const char* flat) {
         auto v = numbers(sensor[spec]);
         return v.size() == 9 ? v : numbers(meta[flat]);
@@ -164,12 +310,18 @@ void Clip::init() {
     info_.calibration2 = pick("calibration2", "calibrationMatrix2");
     info_.illuminant1 = int(sensor["illuminant1"].num(meta["referenceIlluminant1"].num(21)));
     info_.illuminant2 = int(sensor["illuminant2"].num(meta["referenceIlluminant2"].num(17)));
+    // Still bursts record one container white point instead of per-frame neutrals.
+    if (auto wp = numbers(sensor["white_point"]); wp.size() == 3 && wp[0] > 0 && wp[1] > 0 && wp[2] > 0) {
+        info_.neutral = {wp[0], wp[1], wp[2]};
+        info_.neutralKnown = true;
+    }
     // Capture orientation only: sensorOrientation describes the sensor mount,
     // and landscape video frames are already upright.
     info_.orientationDeg = int(meta["orientation"].num(meta["video"]["orientation"].num(0)));
 
-    // Timing.
-    if (video["fps_num"].isNumber()) {
+    // Timing. Still bursts record fps_num 0 (no frame rate applies); treat
+    // that as absent rather than a zero rate.
+    if (video["fps_num"].num(0) > 0) {
         info_.fpsNum = video["fps_num"].num(30);
         info_.fpsDen = std::max(1.0, video["fps_den"].num(1));
     } else {
@@ -293,6 +445,18 @@ size_t Clip::readWav(uint64_t offset, uint8_t* dst, size_t len) const {
     return done;
 }
 
+RawFrame Clip::frameMeta(size_t i) const {
+    const FrameRecord rec = reader_.frame(i);
+    RawFrame out;
+    const FrameInfo fi = probeFrame(rec.payload, rec.payloadSize);
+    out.width = fi.width;
+    out.height = fi.height;
+    out.cfa = static_cast<int>(fi.cfa);
+    out.timestampNs = rec.timestampNs;
+    fillFrameMeta(json::parseOrEmpty(rec.metaJson), out);
+    return out;
+}
+
 RawFrame Clip::frameRaw(size_t i, unsigned threads) const {
     const FrameRecord rec = reader_.frame(i);
     RawFrame out;
@@ -301,15 +465,25 @@ RawFrame Clip::frameRaw(size_t i, unsigned threads) const {
     out.height = fi.height;
     out.cfa = static_cast<int>(fi.cfa);
     out.timestampNs = rec.timestampNs;
-    const json::Value fm = json::parseOrEmpty(rec.metaJson);
+    fillFrameMeta(json::parseOrEmpty(rec.metaJson), out);
+    return out;
+}
+
+void Clip::fillFrameMeta(const json::Value& fm, RawFrame& out) const {
     out.black = info_.black;
     if (auto dyn = numbers(fm["dynamicBlackLevel"]); dyn.size() == 4) std::copy(dyn.begin(), dyn.end(), out.black.begin());
-    out.white = fm["dynamicWhiteLevel"].num(info_.white);
-    if (auto n = numbers(fm["asShotNeutral"]); n.size() == 3 && n[0] > 0 && n[1] > 0 && n[2] > 0)
-        out.neutral = {n[0], n[1], n[2]};
+    else if (auto dyn = numbers(fm["dynamic_black_level"]); dyn.size() == 4) std::copy(dyn.begin(), dyn.end(), out.black.begin());
+    out.white = fm["dynamicWhiteLevel"].num(fm["dynamic_white_level"].num(info_.white));
+    out.neutral = info_.neutral;
+    std::array<double, 3> neutral;
+    if (frameNeutral(fm, neutral)) out.neutral = neutral;
     out.iso = fm["iso"].num(0);
-    const double et = fm["exposureTime"].num(0);
-    out.exposureSeconds = et > 1000 ? et / 1e9 : et;
+    if (fm["exposureTime"].isNumber()) {
+        const double et = fm["exposureTime"].num(0);
+        out.exposureSeconds = et > 1000 ? et / 1e9 : et;
+    } else {
+        out.exposureSeconds = fm["exposure_ns"].num(0) * 1e-9;
+    }
     if (fm["lshd_ref"].isNumber()) {
         const auto it = shading_.find(static_cast<uint32_t>(fm["lshd_ref"].num()));
         if (it != shading_.end()) {
@@ -330,7 +504,47 @@ RawFrame Clip::frameRaw(size_t i, unsigned threads) const {
         }
         if (ok) { out.shadingColumns = cols; out.shadingRows = rows; out.shadingGains = std::move(g); }
     }
-    return out;
+    fillNoise(fm, out);
+    fillHotPixels(fm, out);
+}
+
+// SPEC 2.1: the frame's own model, else the take's model (META) at the
+// frame's ISO, else the noise profile (frame, then META) converted to codes.
+void Clip::fillNoise(const json::Value& fm, RawFrame& out) const {
+    out.noise = {};
+    const double iso = fm["iso"].isNumber() ? fm["iso"].n : NAN;
+    for (const json::Value* m : {&fm["noise_model"], &noiseModel_})
+        if (evaluateNoise(*m, iso, out.black, out.white, out.noise)) return;
+    std::array<std::array<double, 2>, 4> pairs;
+    for (const json::Value* p : {&fm["noise_profile"], &fm["noiseProfile"], &noiseProfile_}) {
+        if (!profilePairs(*p, pairs)) continue;
+        FrameNoise n;
+        n.black = out.black;
+        n.source = "platform";
+        for (size_t i = 0; i < 4; ++i) {
+            const double range = out.white - out.black[i];
+            if (!(range > 0)) return;
+            n.gain[i] = pairs[i][0] * range;
+            n.readVar[i] = pairs[i][1] * range * range;
+        }
+        n.valid = true;
+        out.noise = n;
+        return;
+    }
+}
+
+// SPEC 2.2: META sensor.hot_pixels plus the frame's own, inside the frame.
+void Clip::fillHotPixels(const json::Value& fm, RawFrame& out) const {
+    out.hotPixels.clear();
+    const bool rgb = out.cfa == static_cast<int>(Cfa::RGB);
+    const uint32_t w = rgb ? out.width / 2 : out.width, h = rgb ? out.height / 2 : out.height;
+    std::vector<std::array<uint32_t, 2>> all = hotPixels_;
+    appendHotPixels(fm["hot_pixels"], all);
+    for (const auto& p : all)
+        if (p[0] < w && p[1] < h) out.hotPixels.push_back(p);
+    std::sort(out.hotPixels.begin(), out.hotPixels.end(),
+              [](const auto& a, const auto& b) { return a[1] != b[1] ? a[1] < b[1] : a[0] < b[0]; });
+    out.hotPixels.erase(std::unique(out.hotPixels.begin(), out.hotPixels.end()), out.hotPixels.end());
 }
 
 void Clip::setPackedDng(bool on) {
@@ -369,7 +583,7 @@ std::string Clip::gcsv(const std::string& orientation) const {
     }
     if (gyro.empty()) return {};
     const json::Value meta = json::parseOrEmpty(reader_.metaJson());
-    // RawLens RAW takes before "imuAxes": "android" stored gyro mapped to its
+    // Takes from before "imuAxes": "android" stored gyro mapped to its
     // burst pipeline's camera frame (gyroMapperVersion 1) while accel stayed
     // in Android axes. Undo that mapping so both sensors share Android axes.
     if (meta["imuAxes"].str("") != "android" && meta["gyroMapperVersion"].num(0) == 1) {
@@ -490,7 +704,7 @@ std::vector<uint8_t> Clip::frameDng(size_t i, uint32_t padTo, unsigned threads) 
     }
     if (fm["exposureTime"].isNumber()) {
         const double ns = fm["exposureTime"].num();
-        ifd.rationals(33434, {ns > 1000 ? ns / 1e9 : ns}, false);  // RawLens stores ns
+        ifd.rationals(33434, {ns > 1000 ? ns / 1e9 : ns}, false);  // SPEC.md: ns; small values are seconds
     }
     if (fm["iso"].isNumber()) ifd.shorts(34855, {static_cast<uint16_t>(std::clamp(fm["iso"].num(), 1.0, 65535.0))});
     ifd.bytes(50706, {1, 4, 0, 0});
@@ -498,7 +712,8 @@ std::vector<uint8_t> Clip::frameDng(size_t i, uint32_t padTo, unsigned threads) 
     ifd.ascii(50708, info_.uniqueModel);
     std::vector<double> black(info_.black.begin(), info_.black.end());
     if (auto dyn = numbers(fm["dynamicBlackLevel"]); dyn.size() == 4) black = dyn;
-    const auto whiteLevel = static_cast<uint32_t>(fm["dynamicWhiteLevel"].num(info_.white));
+    else if (auto dyn = numbers(fm["dynamic_black_level"]); dyn.size() == 4) black = dyn;
+    const auto whiteLevel = static_cast<uint32_t>(fm["dynamicWhiteLevel"].num(fm["dynamic_white_level"].num(info_.white)));
     if (rgb) {
         // One black/white level per sample (BlackLevelRepeatDim 1x1).
         const double b = (black[0] + black[1] + black[2] + black[3]) / 4;
@@ -515,11 +730,73 @@ std::vector<uint8_t> Clip::frameDng(size_t i, uint32_t padTo, unsigned threads) 
     if (info_.colorMatrix2.size() == 9) ifd.rationals(50722, info_.colorMatrix2, true);
     if (info_.calibration1.size() == 9) ifd.rationals(50723, info_.calibration1, true);
     if (info_.calibration2.size() == 9) ifd.rationals(50724, info_.calibration2, true);
-    if (auto n = numbers(fm["asShotNeutral"]); n.size() == 3) ifd.rationals(50728, n, false);
+    std::array<double, 3> neutral;
+    if (frameNeutral(fm, neutral)) ifd.rationals(50728, {neutral[0], neutral[1], neutral[2]}, false);
+    else if (info_.neutralKnown) ifd.rationals(50728, {info_.neutral[0], info_.neutral[1], info_.neutral[2]}, false);
     ifd.shorts(50778, {static_cast<uint16_t>(info_.illuminant1)});
     if (info_.colorMatrix2.size() == 9) ifd.shorts(50779, {static_cast<uint16_t>(info_.illuminant2)});
     if (info_.forwardMatrix1.size() == 9) ifd.rationals(50964, info_.forwardMatrix1, true);
     if (info_.forwardMatrix2.size() == 9) ifd.rationals(50965, info_.forwardMatrix2, true);
+
+    // SPEC 2.1 / 2.2: the frame's noise model as NoiseProfile (per colour
+    // plane R, G, B; signal normalised to 0..1) and its hot pixels as a
+    // FixBadPixelsList opcode in OpcodeList1 (CFA images only).
+    RawFrame extra;
+    extra.width = fi.width;
+    extra.height = fi.height;
+    extra.cfa = static_cast<int>(fi.cfa);
+    extra.white = whiteLevel;
+    std::copy(black.begin(), black.begin() + std::min<size_t>(4, black.size()), extra.black.begin());
+    fillNoise(fm, extra);
+    fillHotPixels(fm, extra);
+    if (extra.noise.valid) {
+        const auto pos = colourPositions(cfa);
+        const std::array<int, 3> rgbCells{0, 1, 2};
+        std::vector<uint8_t> profile;
+        bool ok = true;
+        auto pair = [&](int cell, double& sOut, double& oOut) {
+            const double range = extra.white - extra.noise.black[cell];
+            if (!(range > 0)) { ok = false; return; }
+            sOut = extra.noise.gain[cell] / range;
+            oOut = extra.noise.readVar[cell] / (range * range);
+        };
+        for (int plane = 0; plane < 3 && ok; ++plane) {
+            double sv = 0, ov = 0;
+            if (rgb) pair(rgbCells[plane], sv, ov);
+            else if (plane == 1) {
+                double s1 = 0, o1 = 0, s2 = 0, o2 = 0;
+                pair(pos[1], s1, o1);
+                pair(pos[2], s2, o2);
+                sv = (s1 + s2) / 2;
+                ov = (o1 + o2) / 2;
+            } else pair(pos[plane == 0 ? 0 : 3], sv, ov);
+            uint64_t u;
+            std::memcpy(&u, &sv, 8); le(profile, u);
+            std::memcpy(&u, &ov, 8); le(profile, u);
+        }
+        if (ok) ifd.raw(51041, DOUBLE, 6, std::move(profile));
+    }
+    if (!rgb && !extra.hotPixels.empty()) {
+        // 8 bytes a point; the cap keeps the header inside craw_mount's padding.
+        constexpr size_t kMaxBadPoints = 65536;
+        const size_t n = std::min(extra.hotPixels.size(), kMaxBadPoints);
+        std::vector<uint8_t> p;
+        be<uint32_t>(p, static_cast<uint32_t>(cfa));  // BayerPhase: 0 R, 1 Gr, 2 Gb, 3 B at the top left
+        be<uint32_t>(p, static_cast<uint32_t>(n));
+        be<uint32_t>(p, 0);                           // no bad rectangles
+        for (size_t k = 0; k < n; ++k) {
+            be<uint32_t>(p, extra.hotPixels[k][1]);   // row
+            be<uint32_t>(p, extra.hotPixels[k][0]);   // column
+        }
+        std::vector<uint8_t> ops;
+        be<uint32_t>(ops, 1);
+        be<uint32_t>(ops, 5);                 // FixBadPixelsList
+        ops.insert(ops.end(), {1, 3, 0, 0});  // DNG 1.3
+        be<uint32_t>(ops, 1);                 // optional: readers without it may skip
+        be<uint32_t>(ops, static_cast<uint32_t>(p.size()));
+        ops.insert(ops.end(), p.begin(), p.end());
+        ifd.bytes(51008, std::move(ops), UNDEFINED);
+    }
 
     // Lens shading -> OpcodeList2 GainMap, one opcode per CFA phase.
     uint16_t cols = 0, rows = 0;
