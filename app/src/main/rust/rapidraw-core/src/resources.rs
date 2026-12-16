@@ -64,10 +64,12 @@ impl RapidRenderer {
             return Err("AI patches are outside the basic Vulkan grading toolset".into());
         }
         // Do not silently reinterpret imported advanced geometry parameters as a neutral grade.
-        for key in ["transformDistortion","transformVertical","transformHorizontal","transformRotate","transformAspect","transformXOffset","transformYOffset","rotation","orientationSteps"] {
+        // Crop, rotation, quarter turns and flips are framing: the host applies
+        // them after grading (FrameGeometry), so they never reach the grade.
+        for key in ["transformDistortion","transformVertical","transformHorizontal","transformRotate","transformAspect","transformXOffset","transformYOffset"] {
             if parameters[key].as_f64().unwrap_or(0.0)!=0.0 {return Err("Advanced geometry is outside the basic Vulkan grading toolset".into());}
         }
-        if parameters["crop"].is_object() || parameters["flipHorizontal"]==true || parameters["flipVertical"]==true || parameters["guidedPerspective"]["enabled"]==true || parameters["lensDistortionParams"].is_object() || parameters["transformScale"].as_f64().unwrap_or(100.0)!=100.0 {
+        if parameters["guidedPerspective"]["enabled"]==true || parameters["lensDistortionParams"].is_object() || parameters["transformScale"].as_f64().unwrap_or(100.0)!=100.0 {
             return Err("Advanced geometry is outside the basic Vulkan grading toolset".into());
         }
         let lut_path=if crate::image_processing::is_tool_active(&parameters,"lut") {parameters["lutPath"].as_str().unwrap_or("")} else {""};

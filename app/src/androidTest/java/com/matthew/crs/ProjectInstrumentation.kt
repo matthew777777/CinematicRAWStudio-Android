@@ -27,6 +27,7 @@ class ProjectInstrumentation : Instrumentation() {
     private var headless = false
     private var main10HighRes = false
     private var gpuParity = false
+    private var hdrStills = false
     private var colorCheck = false
     private var colorSource: String? = null
     override fun onCreate(arguments: Bundle?) {
@@ -42,16 +43,18 @@ class ProjectInstrumentation : Instrumentation() {
         headless = arguments?.getString("headless") == "true"
         main10HighRes = arguments?.getString("main10hires") == "true"
         gpuParity = arguments?.getString("gpuparity") == "true"
+        hdrStills = arguments?.getString("hdr") == "true"
         super.onCreate(arguments); start()
     }
     private fun report(text: String) { sendStatus(0, Bundle().apply { putString("stream", text + "\n") }) }
     override fun onStart() {
         try {
-            runBlocking { if (rapidSource) verifyRapidSource() else if (rapidNative) verifyRapidNative() else if (benchmark) verifyBenchmark() else if (colorCheck || gpuParity) verifyRapidNative() else if (main10HighRes) verifyMain10HighRes() else verify() }
+            runBlocking { if (hdrStills) verifyHdrAndStills() else if (rapidSource) verifyRapidSource() else if (rapidNative) verifyRapidNative() else if (benchmark) verifyBenchmark() else if (colorCheck || gpuParity) verifyRapidNative() else if (main10HighRes) verifyMain10HighRes() else verify() }
             finish(Activity.RESULT_OK, Bundle().apply { putString("stream", when {
                 rapidNative -> "PASS: independent RapidRAW JNI/Vulkan controls\n"
                 rapidSource -> "PASS: MHC to independent RapidRAW source preview\n"
                 benchmark -> "PASS: pipeline benchmark completed\n"
+                hdrStills -> "PASS: HLG framed export and stills\n"
                 else -> "PASS: project/RAW/video/audio/CinemaDNG integration\n"
             }) })
         } catch (failure: Throwable) {
@@ -189,6 +192,49 @@ class ProjectInstrumentation : Instrumentation() {
         PipelineTiming.enabled = false
         File(dir,"rapidraw-benchmark.txt").writeText(lines.joinToString("\n"))
     }
+    /** HLG export of a straightened 9:16 frame, then every still format: needs only a Bayer take. */
+    private suspend fun verifyHdrAndStills(raw: SourceAsset? = null, frameRate: FrameRate? = null, folder: File? = null) {
+        val context = targetContext
+        val dir = folder ?: context.getExternalFilesDir("project-review")!!.apply { mkdirs() }
+        val raw = raw ?: run {
+            val root = context.getSharedPreferences("gallery", 0).getString("tree", null) ?: error("Choose a source folder in the library first")
+            val bayer = listTakes(context, Uri.parse(root)).firstOrNull { take -> CrawClip.open(context, take.uri)?.use { !it.info.rgb } == true } ?: error("Test requires a Bayer take")
+            ProjectMedia.importRaw(context, bayer.uri).copy(hasAudio = false)
+        }
+        val rate = frameRate ?: FrameRate(30)
+        // A 9:16 framed take, exported as HLG: the file takes the frame's shape and BT.2100 HLG tags.
+        val framedGrade = testGrade().let { g -> val geometry = com.matthew.crs.rapidraw.FrameGeometry(raw.width, raw.height, rotation = 3.0, aspect = 9.0 / 16)
+            g.grade().withGeometry(geometry.copy(crop = geometry.framed(1.0, raw.width / 2.0, raw.height / 2.0))).let { RapidGradeSnapshot(it.encode()) } }
+        val (fw, fh) = com.matthew.crs.rapidraw.framedProjectSize(raw.width, raw.height, framedGrade.grade())
+        val framed = SequenceProject(name = "HLG framed", width = fw, height = fh, rate = rate).append(raw).let { p ->
+            p.copy(clips = p.clips.map { it.copy(durationUs = rate.time(2), grade = framedGrade) }).validated() }
+        val hlg = File(dir, "hlg-framed.mp4")
+        SequenceExporter.export(context, framed, ExportSettings(codec = ExportVideoCodec.HLG, bitrateMbps = 24), Uri.fromFile(hlg)) { _, _ -> }
+        android.media.MediaExtractor().run {
+            setDataSource(hlg.path)
+            val format = (0 until trackCount).map(::getTrackFormat).first { it.getString(android.media.MediaFormat.KEY_MIME)!!.startsWith("video/") }
+            fun key(k: String) = if (format.containsKey(k)) format.getInteger(k) else -1
+            val w = key(android.media.MediaFormat.KEY_WIDTH); val h = key(android.media.MediaFormat.KEY_HEIGHT)
+            val standard = key(android.media.MediaFormat.KEY_COLOR_STANDARD); val transfer = key(android.media.MediaFormat.KEY_COLOR_TRANSFER)
+            report("HLG file: ${w}x$h (canvas ${fw}x$fh), colour standard $standard, transfer $transfer")
+            check(h > w) { "9:16 frame exported as ${w}x$h" }
+            check(standard == android.media.MediaFormat.COLOR_STANDARD_BT2020 && transfer == android.media.MediaFormat.COLOR_TRANSFER_HLG) { "HLG tags missing: standard $standard transfer $transfer" }
+            release()
+        }
+        report("HLG HDR export passed: 9:16 framed, BT.2020 / HLG tagged")
+        for (format in com.matthew.crs.project.StillFormat.entries) {
+            val still = File(dir, "still.${format.extension}")
+            com.matthew.crs.project.FrameStills.save(context, framed, 0, format, Uri.fromFile(still))
+            val head = still.inputStream().use { it.readNBytes(4) }
+            when (format) {
+                com.matthew.crs.project.StillFormat.JPEG -> android.graphics.BitmapFactory.decodeFile(still.path).let { b ->
+                    report("JPEG still ${b.width}x${b.height}, ${still.length() / 1024} KiB"); check(b.height > b.width); b.recycle() }
+                else -> { check(head[0] == 73.toByte() && head[1] == 73.toByte() && head[2] == 42.toByte()) { "${format.name} is not a TIFF" }
+                    report("${format.name} still ${still.length() / 1024} KiB") }
+            }
+        }
+        report("Stills written: JPEG, 16-bit TIFF, original DNG")
+    }
     private suspend fun verify() {
         val context = targetContext
         val root = context.getSharedPreferences("gallery", 0).getString("tree", null) ?: error("Choose a source folder in the library first")
@@ -273,6 +319,7 @@ class ProjectInstrumentation : Instrumentation() {
                 SequenceExporter.export(context, full, tenBit, Uri.fromFile(output)) { _, _ -> }
                 report("Main10 edited export passed at $width x $height / 30 fps (2 frames, SPS-confirmed 10-bit)")
             }
+            verifyHdrAndStills(raw, rate, dir)
         }
         val dng = File(dir, "original-frame.dng")
         CrawClip.open(context, bayer.uri)!!.use { clip ->
