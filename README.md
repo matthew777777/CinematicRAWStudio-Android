@@ -1,10 +1,18 @@
 # Cinematic RAW Studio for Android
 
-Cinematic RAW Studio for Android lets you open CRAW camera recordings, develop and grade the footage with RapidRAW 1.7.3 on Vulkan, and assemble edited clips with sound into a video.
+**Shoot RAW. Grade it on your phone. Deliver cinema.**
 
-The app keeps the original camera recording separate from the creative edit. You can render your grade and timeline as an MP4, export the original sensor data as CinemaDNG/WAV, or archive a take losslessly as CRAW Dense.
+Cinematic RAW Studio turns an Android phone into a RAW video suite. Open CRAW camera recordings, grade them with the full RapidRAW 1.7.3 engine on the phone's Vulkan GPU, cut clips with sound into a sequence, and deliver anything from a quick vertical clip to a 10-bit HDR master. You can do all of it on the phone.
 
-[Download the latest release](https://github.com/matthew777777/CinematicRAWStudio-Android/releases)
+Your original sensor data is never touched. Every edit is a grade on top of it, so you can always go back to the RAW, render an MP4, export CinemaDNG + WAV for a desktop editor, or archive the take losslessly as CRAW Dense.
+
+- **A real RAW developer, not a filter app.** Curves, colour wheels, HSL, LUTs (including V-Log, S-Log3 and LogC3), masks, noise reduction, grain and halation, with AgX and ACES 2.0 looks.
+- **Frame it like cinema.** 2.39:1, 1.85:1, 16:9 and 9:16 for vertical video, with straighten, turns and flips. The export takes the frame's shape.
+- **HDR that survives.** HLG export in HEVC Main10 keeps RAW highlights for HDR screens and still plays correctly on SDR ones.
+- **Stills from motion.** Save any frame as a JPEG, a 16-bit TIFF, or the original RAW frame as a DNG.
+- **Fast where it counts.** Playback presents straight from the GPU, and the engine starts in about 0.2 s after the first launch.
+
+[**Download the latest release →**](https://github.com/matthew777777/CinematicRAWStudio-Android/releases)
 
 ## What you can do
 
