@@ -1,5 +1,7 @@
 # Pipeline baseline and parity harness
 
+> **Where the app is today:** the RapidRAW engine that replaced this pipeline presents playback straight from the GPU. On a 4080×2040 take, presented pace went from about 12 fps to about 26 fps on the test phone (0.6.0), and with the pipeline cache the engine starts in about 0.2 s instead of 7 s (0.7.0). The page below is kept as the record of the old pipeline and why it was replaced.
+
 > **Historical benchmark.** This harness measured the pre-RapidRAW Android processing pipeline. That backend has been removed. The measurements and commands below are retained for comparison and audit, not as current implementation instructions or performance acceptance. See [RapidRAW engine](rapidraw-engine.md) and [RCD history removal](rcd-history-removal-2026-11-10.md).
 
 This report is useful for understanding the old pipeline's costs and why it was replaced. Do not compare its frame rates with current measurements without matching source frames, build type, device state and timing boundaries.
