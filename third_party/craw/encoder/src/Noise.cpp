@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 namespace craw {
@@ -129,6 +130,52 @@ std::string noiseModelJson(const NoiseModel& m, double black, const char* source
     std::snprintf(buf, sizeof buf, "{\"read_var\":%.9g,\"gain\":%.9g,\"black\":%.9g,\"source\":\"%s\"}",
                   m.readVar, m.gain, black, source ? source : "platform");
     return buf;
+}
+
+namespace {
+bool validTable(const IsoNoiseEntry* e, size_t n) {
+    if (!e || n == 0) return false;
+    for (size_t i = 0; i < n; ++i) {
+        const NoiseModel& m = e[i].model;
+        if (!(std::isfinite(e[i].iso) && e[i].iso >= 0 && std::isfinite(m.gain) && std::isfinite(m.readVar) &&
+              m.gain >= 0 && m.readVar >= 0))
+            return false;
+        if (i && !(e[i].iso > e[i - 1].iso)) return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool noiseAtIso(const IsoNoiseEntry* e, size_t n, double iso, IsoInterpolation how, NoiseModel& out) {
+    if (!validTable(e, n) || !std::isfinite(iso)) return false;
+    size_t j = 0;
+    while (j < n && e[j].iso <= iso) ++j;
+    if (j == 0 || j == n) {
+        out = e[j ? j - 1 : 0].model;
+        return true;
+    }
+    const IsoNoiseEntry &lo = e[j - 1], &hi = e[j];
+    const double t = (iso - lo.iso) / (hi.iso - lo.iso);
+    // (iso^2 - lo^2) / (hi^2 - lo^2) without squaring.
+    const double u = how == IsoInterpolation::ReadVarIso2 ? t * (iso + lo.iso) / (hi.iso + lo.iso) : t;
+    out.gain = lo.model.gain + t * (hi.model.gain - lo.model.gain);
+    out.readVar = lo.model.readVar + u * (hi.model.readVar - lo.model.readVar);
+    return true;
+}
+
+std::string isoTableJson(const IsoNoiseEntry* e, size_t n, double black, const char* source, IsoInterpolation how) {
+    if (!validTable(e, n) || !std::isfinite(black)) return {};
+    char buf[160];
+    std::string s = R"({"type":"iso_table")";
+    if (how == IsoInterpolation::ReadVarIso2) s += R"(,"interpolation":"gain_iso_read_iso2")";
+    std::snprintf(buf, sizeof buf, R"(,"black":%.9g,"source":"%s","entries":[)", black, source ? source : "platform");
+    s += buf;
+    for (size_t i = 0; i < n; ++i) {
+        std::snprintf(buf, sizeof buf, R"(%s{"iso":%.9g,"read_var":%.9g,"gain":%.9g})", i ? "," : "", e[i].iso,
+                      e[i].model.readVar, e[i].model.gain);
+        s += buf;
+    }
+    return s + "]}";
 }
 
 }  // namespace craw

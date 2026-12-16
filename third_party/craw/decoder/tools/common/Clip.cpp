@@ -192,9 +192,13 @@ bool evaluateNoise(const json::Value& m, double iso, const std::array<double, 4>
             const Row& r0 = rows[j - 1];
             const Row& r1 = rows[j];
             const double t = (iso - r0.iso) / (r1.iso - r0.iso);
+            // SPEC 2.1 option: read variance linear in iso^2, as the
+            // Android noise modeler predicts; absent or unknown keys mean linear.
+            const double u = m["interpolation"].str("linear") == "gain_iso_read_iso2"
+                                 ? t * (iso + r0.iso) / (r1.iso + r0.iso) : t;
             n.black = r0.black;
             for (size_t k = 0; k < 4; ++k) {
-                n.readVar[k] = r0.readVar[k] + t * (r1.readVar[k] - r0.readVar[k]);
+                n.readVar[k] = r0.readVar[k] + u * (r1.readVar[k] - r0.readVar[k]);
                 n.gain[k] = r0.gain[k] + t * (r1.gain[k] - r0.gain[k]);
             }
         }
@@ -472,7 +476,7 @@ RawFrame Clip::frameRaw(size_t i, unsigned threads) const {
 void Clip::fillFrameMeta(const json::Value& fm, RawFrame& out) const {
     out.black = info_.black;
     if (auto dyn = numbers(fm["dynamicBlackLevel"]); dyn.size() == 4) std::copy(dyn.begin(), dyn.end(), out.black.begin());
-    else if (auto dyn = numbers(fm["dynamic_black_level"]); dyn.size() == 4) std::copy(dyn.begin(), dyn.end(), out.black.begin());
+    else if (auto snake = numbers(fm["dynamic_black_level"]); snake.size() == 4) std::copy(snake.begin(), snake.end(), out.black.begin());
     out.white = fm["dynamicWhiteLevel"].num(fm["dynamic_white_level"].num(info_.white));
     out.neutral = info_.neutral;
     std::array<double, 3> neutral;
@@ -712,7 +716,7 @@ std::vector<uint8_t> Clip::frameDng(size_t i, uint32_t padTo, unsigned threads) 
     ifd.ascii(50708, info_.uniqueModel);
     std::vector<double> black(info_.black.begin(), info_.black.end());
     if (auto dyn = numbers(fm["dynamicBlackLevel"]); dyn.size() == 4) black = dyn;
-    else if (auto dyn = numbers(fm["dynamic_black_level"]); dyn.size() == 4) black = dyn;
+    else if (auto snake = numbers(fm["dynamic_black_level"]); snake.size() == 4) black = snake;
     const auto whiteLevel = static_cast<uint32_t>(fm["dynamicWhiteLevel"].num(fm["dynamic_white_level"].num(info_.white)));
     if (rgb) {
         // One black/white level per sample (BlackLevelRepeatDim 1x1).

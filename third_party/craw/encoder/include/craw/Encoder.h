@@ -85,6 +85,29 @@ bool estimateNoise(const uint16_t* raw, size_t strideSamples, const FrameDesc& d
 // Empty for a negative or non-finite model.
 std::string noiseModelJson(const NoiseModel& model, double black, const char* source);
 
+// SPEC 2.1 iso_table: models measured at several ISOs, `iso` strictly increasing.
+struct IsoNoiseEntry {
+    double iso = 0;
+    NoiseModel model;
+};
+// How read variance is interpolated between entries; gain is linear in ISO
+// either way. ReadVarIso2 ("gain_iso_read_iso2") follows iso^2, as the
+// Android noise modeler predicts; readers without it fall back to Linear.
+enum class IsoInterpolation : uint8_t { Linear, ReadVarIso2 };
+
+// The model a reader evaluates from the table at `iso`: interpolated between
+// the two nearest entries, the end entry outside the table. False, leaving
+// `out` alone, for an empty or unsorted table, a negative or non-finite value,
+// or a non-finite `iso`.
+bool noiseAtIso(const IsoNoiseEntry* entries, size_t count, double iso, IsoInterpolation interpolation,
+                NoiseModel& out);
+
+// The table as a SPEC 2.1 noise model object for META "sensor.noise_model",
+// the same in every cell; "interpolation" is written only for ReadVarIso2.
+// Empty for a table noiseAtIso() would reject.
+std::string isoTableJson(const IsoNoiseEntry* entries, size_t count, double black, const char* source,
+                         IsoInterpolation interpolation);
+
 uint16_t defaultRiceInit(uint8_t bitDepth);
 
 // Encodes one Bayer frame of `height` rows, `strideSamples` uint16 apart.
