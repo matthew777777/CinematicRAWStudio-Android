@@ -154,7 +154,7 @@ fn release_window(window: *mut std::ffi::c_void) {
 }
 
 const BLIT_SHADER: &str = r#"
-struct Uniforms { fit: vec4<f32>, flags: vec4<f32> }
+struct Uniforms { fit: vec4<f32>, flags: vec4<f32>, row0: vec4<f32>, row1: vec4<f32> }
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> u: Uniforms;
 struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
@@ -173,8 +173,11 @@ fn lin(c: f32) -> f32 {
 @fragment fn fs(in: VOut) -> @location(0) vec4<f32> {
     let uv = (in.uv - u.fit.xy) / u.fit.zw;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    // Framed picture -> graded source (crop / straighten / turn; identity when unframed).
+    let st = vec2<f32>(dot(u.row0.xyz, vec3<f32>(uv, 1.0)), dot(u.row1.xyz, vec3<f32>(uv, 1.0)));
+    if (st.x < 0.0 || st.x > 1.0 || st.y < 0.0 || st.y > 1.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     let dims = textureDimensions(src);
-    let c = textureLoad(src, vec2<i32>(uv * vec2<f32>(dims)), 0);
+    let c = textureLoad(src, min(vec2<i32>(st * vec2<f32>(dims)), vec2<i32>(dims) - 1), 0);
     var col = c.rgb;
     if (u.flags.y > 0.5) { col = vec3<f32>(lin(col.r), lin(col.g), lin(col.b)); }
     if (u.flags.x > 0.5) { col = vec3<f32>(col.b, col.g, col.r); }
@@ -205,7 +208,7 @@ fn make_blit(context: &GpuContext, format: wgpu::TextureFormat) -> (wgpu::Render
             targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
         multiview_mask: None, cache: pipeline_cache() });
     let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Surface blit uniforms"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        label: Some("Surface blit uniforms"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     (pipeline, layout, uniforms)
 }
 
@@ -417,14 +420,16 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     }
     /// Grade and present directly to the attached surface (no readback).
     /// Ok(false) means no usable surface right now; callers fall back to Bitmaps.
-    pub fn render_surface(&self, parameters: AllAdjustments) -> Result<bool, String> {
+    /// `framing`: the 2x3 framed->source map and the framed width / height (as for P010).
+    pub fn render_surface(&self, parameters: AllAdjustments, framing: &[f32; 7]) -> Result<bool, String> {
+        if framing.iter().any(|v| !v.is_finite()) || framing[6] <= 0.0 { return Err("Invalid framing".into()); }
         let _error_scopes = error_scope_lock();
         let scope = self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let result = self.render_surface_inner(parameters);
+        let result = self.render_surface_inner(parameters, framing);
         if let Some(error) = pollster::block_on(scope.pop()) { return Err(error.to_string()); }
         result
     }
-    fn render_surface_inner(&self, parameters: AllAdjustments) -> Result<bool, String> {
+    fn render_surface_inner(&self, parameters: AllAdjustments, framing: &[f32; 7]) -> Result<bool, String> {
         let mut guard = self.surface.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(state) = guard.as_mut() else { return Ok(false) };
         if state.desired.0 == 0 || state.desired.1 == 0 { return Ok(false); }
@@ -447,11 +452,12 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
             }
             _ => return Ok(false),
         };
-        let src_aspect = self.width as f32 / self.height as f32;
+        let src_aspect = framing[6];
         let dst_aspect = state.config.width as f32 / state.config.height as f32;
         let (fit_w, fit_h) = if src_aspect > dst_aspect { (1.0f32, dst_aspect / src_aspect) } else { (src_aspect / dst_aspect, 1.0f32) };
-        let uniforms: [f32; 8] = [(1.0 - fit_w) / 2.0, (1.0 - fit_h) / 2.0, fit_w, fit_h,
-            if state.swap_rb { 1.0 } else { 0.0 }, if state.linearize { 1.0 } else { 0.0 }, 0.0, 0.0];
+        let uniforms: [f32; 16] = [(1.0 - fit_w) / 2.0, (1.0 - fit_h) / 2.0, fit_w, fit_h,
+            if state.swap_rb { 1.0 } else { 0.0 }, if state.linearize { 1.0 } else { 0.0 }, 0.0, 0.0,
+            framing[0], framing[1], framing[2], 0.0, framing[3], framing[4], framing[5], 0.0];
         self.context.queue.write_buffer(&state.uniforms, 0, bytemuck::cast_slice(&uniforms));
         let view = acquired.texture.create_view(&Default::default());
         let src_view = frame.working_texture.create_view(&Default::default());
@@ -488,7 +494,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
             mask_cache_key:Some(self.resources.mask_revision),lut:self.resources.lut.clone(),roi:None,hsl_probe:false},self.range_pass().as_deref())?;
         crate::renderer::read_rgba16(&self.context.device,&self.context.queue,&frame.working_texture,self.width,self.height)
     }
-    pub fn render_p010(&self,parameters:AllAdjustments,width:u32,height:u32)->Result<Vec<u8>,String> {
+    pub fn render_p010(&self,parameters:AllAdjustments,width:u32,height:u32,framing:&[f32;8])->Result<Vec<u8>,String> {
         let _error_scopes=error_scope_lock();
         let scope=self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let input=self.input.as_ref().ok_or("No source frame")?;
@@ -497,7 +503,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         let mut delivery=self.delivery.lock().map_err(|e|e.to_string())?;
         if delivery.as_ref().is_none_or(|d|d.width!=width||d.height!=height) { *delivery=Some(crate::delivery::P010Delivery::new(&self.context,self.width,self.height,width,height)?); }
         let view=frame.working_texture.create_view(&Default::default());
-        let result=delivery.as_ref().unwrap().run(&self.context,&view);
+        let result=delivery.as_ref().unwrap().run(&self.context,&view,framing);
         if let Some(error)=pollster::block_on(scope.pop()) {return Err(error.to_string());}
         result
     }
@@ -625,17 +631,19 @@ pub unsafe extern "C" fn crs_rapidraw_set_surface_size(renderer:*mut RapidRender
 }
 /// 1 = presented, 0 = no usable surface now (fall back to Bitmap), -1 = error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_render_surface(renderer:*const RapidRenderer,parameters:*const u8,length:usize)->i32 {
-    if renderer.is_null()||parameters.is_null()||length!=std::mem::size_of::<AllAdjustments>() {return fail("Invalid surface render buffers".into());}
+pub unsafe extern "C" fn crs_rapidraw_render_surface(renderer:*const RapidRenderer,parameters:*const u8,length:usize,framing:*const f32)->i32 {
+    if renderer.is_null()||parameters.is_null()||framing.is_null()||length!=std::mem::size_of::<AllAdjustments>() {return fail("Invalid surface render buffers".into());}
     let parameters=bytemuck::pod_read_unaligned(unsafe{std::slice::from_raw_parts(parameters,length)});
-    match unsafe{&*renderer}.render_surface(parameters) {Ok(true)=>1,Ok(false)=>0,Err(error)=>fail(error)}
+    let framing:[f32;7]=unsafe{std::ptr::read_unaligned(framing as *const [f32;7])};
+    match unsafe{&*renderer}.render_surface(parameters,&framing) {Ok(true)=>1,Ok(false)=>0,Err(error)=>fail(error)}
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_render_p010(renderer:*const RapidRenderer,parameters:*const u8,length:usize,width:u32,height:u32,output:*mut u8,capacity:usize)->i32 {
-    if renderer.is_null()||parameters.is_null()||output.is_null()||length!=std::mem::size_of::<AllAdjustments>() {return fail("Invalid P010 render buffers".into());}
+pub unsafe extern "C" fn crs_rapidraw_render_p010(renderer:*const RapidRenderer,parameters:*const u8,length:usize,width:u32,height:u32,framing:*const f32,output:*mut u8,capacity:usize)->i32 {
+    if renderer.is_null()||parameters.is_null()||output.is_null()||framing.is_null()||length!=std::mem::size_of::<AllAdjustments>() {return fail("Invalid P010 render buffers".into());}
+    let framing:[f32;8]=unsafe{std::ptr::read_unaligned(framing as *const [f32;8])};
     let Some(required)=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(3)) else {return fail("P010 output size overflow".into());};
     if capacity<required {return fail("P010 buffer too small".into());}
     let parameters=bytemuck::pod_read_unaligned(unsafe{std::slice::from_raw_parts(parameters,length)});
-    match unsafe{&*renderer}.render_p010(parameters,width,height) {Ok(bytes)=>{unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),output,bytes.len());}0},Err(error)=>fail(error)}
+    match unsafe{&*renderer}.render_p010(parameters,width,height,&framing) {Ok(bytes)=>{unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),output,bytes.len());}0},Err(error)=>fail(error)}
 }

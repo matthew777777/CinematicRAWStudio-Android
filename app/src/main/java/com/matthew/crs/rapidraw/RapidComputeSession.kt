@@ -11,8 +11,11 @@ import org.json.JSONObject
 class RapidComputeSession(val width: Int,val height: Int): Closeable {
     private var handle: Long
     private var sourceRaw: Boolean?=null
-    private var outputWidth=width
-    private var outputHeight=height
+    /** Size of the graded frame the last render produced. */
+    var outputWidth=width
+        private set
+    var outputHeight=height
+        private set
     init { require(width>0 && height>0); handle=nativeCreate(width,height); check(handle!=0L) }
     @Synchronized fun uploadLinearFrame(frame: ByteBuffer,isRaw: Boolean) {
         check(handle!=0L); require(frame.isDirect && frame.capacity().toLong()==width.toLong()*height*8)
@@ -38,6 +41,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
     private var cachedGrade: RapidRawGrade?=null
     private var cachedMetadata: RapidSourceMetadata?=null
     private var cachedOverlay: Int?=null
+    private var cachedHdr=false
     private var cachedPacked: ByteBuffer?=null
     private fun samePackingInputs(a: RapidSourceMetadata,b: RapidSourceMetadata): Boolean =
         a.isRaw==b.isRaw && a.sceneReferred==b.sceneReferred && a.dngBaseline==b.dngBaseline &&
@@ -46,16 +50,16 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         a.upstreamTonemapperOverride==b.upstreamTonemapperOverride && a.coordinateScale==b.coordinateScale &&
         kotlin.math.abs(a.asShotTemperature-b.asShotTemperature)<0.5 &&
         kotlin.math.abs(a.asShotTint-b.asShotTint)<0.05
-    private fun parameters(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): ByteBuffer {
+    private fun parameters(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null,hdr: Boolean=false): ByteBuffer {
         check(handle!=0L && sourceRaw==metadata.isRaw)
         val cached=cachedPacked
-        if(cached!=null && cachedGrade===grade && cachedOverlay==overlay && cachedMetadata!=null && samePackingInputs(cachedMetadata!!,metadata))
+        if(cached!=null && cachedGrade===grade && cachedOverlay==overlay && cachedHdr==hdr && cachedMetadata!=null && samePackingInputs(cachedMetadata!!,metadata))
             return cached
         val values=JSONObject(grade.encode()).getJSONObject("parameters").toString().toByteArray(Charsets.UTF_8)
         val dims=nativeConfigure(handle,values,metadata.coordinateScale,metadata.isRaw)
         outputWidth=dims[0]; outputHeight=dims[1]
-        val packed=RapidHost.prepare(grade,metadata,overlay)
-        cachedGrade=grade; cachedMetadata=metadata; cachedOverlay=overlay; cachedPacked=packed
+        val packed=RapidHost.prepare(grade,metadata,overlay,hdr)
+        cachedGrade=grade; cachedMetadata=metadata; cachedOverlay=overlay; cachedHdr=hdr; cachedPacked=packed
         return packed
     }
     @Synchronized fun render(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): Bitmap {
@@ -74,15 +78,26 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         if(handle!=0L && width>0 && height>0) nativeSetSurfaceSize(handle,width,height)
     }
     /** Grade and present to the attached surface. False = no usable surface now. */
-    @Synchronized fun renderSurface(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): Boolean {
+    /** [framing]: FrameGeometry.toSource() and the framed width / height; null = the whole frame. */
+    @Synchronized fun renderSurface(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null,framing: FloatArray?=null): Boolean {
         val packed=parameters(grade,metadata,overlay)
-        return nativeRenderSurface(handle,packed)==1
+        val f=framing ?: floatArrayOf(1f,0f,0f,0f,1f,0f,width.toFloat()/height)
+        require(f.size==7)
+        return nativeRenderSurface(handle,packed,f)==1
     }
-    @Synchronized fun writeP010(grade: RapidRawGrade,metadata: RapidSourceMetadata,image: android.media.Image,outputWidth: Int,outputHeight: Int) {
-        val packed=parameters(grade,metadata)
+    /** [framing] as for [renderSurface]; [hdr] writes HLG / BT.2020 instead of BT.709 SDR. */
+    @Synchronized fun writeP010(grade: RapidRawGrade,metadata: RapidSourceMetadata,image: android.media.Image,outputWidth: Int,outputHeight: Int,
+                                framing: FloatArray?=null,hdr: Boolean=false) {
+        val packed=parameters(grade,metadata,hdr=hdr)
+        val f=(framing ?: floatArrayOf(1f,0f,0f,0f,1f,0f,width.toFloat()/height)).also { require(it.size==7) } + (if(hdr) 1f else 0f)
         require(outputWidth%2==0 && outputHeight%2==0 && image.width>=outputWidth && image.height>=outputHeight)
         require(image.planes.size==3) { "Writable P010 Y/U/V plane views required" }
-        nativeP010(handle,packed,image,outputWidth,outputHeight)
+        nativeP010(handle,packed,image,outputWidth,outputHeight,f)
+    }
+    /** The graded frame (unframed) as display-encoded RGBA half floats, [outputWidth] x [outputHeight]: 16-bit stills. */
+    @Synchronized fun render16(grade: RapidRawGrade,metadata: RapidSourceMetadata): ShortArray {
+        val packed=parameters(grade,metadata)
+        return ShortArray(outputWidth*outputHeight*4).also { nativeRender16(handle,packed,it) }
     }
     @Synchronized override fun close() { if(handle!=0L) { nativeClose(handle); handle=0 } }
     companion object {
@@ -157,10 +172,11 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         @JvmStatic private external fun nativeUpload(handle: Long,source: ByteBuffer,raw: Boolean)
         @JvmStatic private external fun nativeUploadCamera(handle: Long,source: HardwareBuffer,a: FloatArray,d65: FloatArray,neutral: FloatArray): DoubleArray
         @JvmStatic private external fun nativeRender(handle: Long,parameters: ByteBuffer,bitmap: Bitmap)
-        @JvmStatic private external fun nativeP010(handle: Long,parameters: ByteBuffer,image: android.media.Image,outputWidth: Int,outputHeight: Int)
+        @JvmStatic private external fun nativeP010(handle: Long,parameters: ByteBuffer,image: android.media.Image,outputWidth: Int,outputHeight: Int,framing: FloatArray)
+        @JvmStatic private external fun nativeRender16(handle: Long,parameters: ByteBuffer,output: ShortArray)
         @JvmStatic private external fun nativeAttachSurface(handle: Long,surface: android.view.Surface): Int
         @JvmStatic private external fun nativeDetachSurface(handle: Long)
         @JvmStatic private external fun nativeSetSurfaceSize(handle: Long,width: Int,height: Int)
-        @JvmStatic private external fun nativeRenderSurface(handle: Long,parameters: ByteBuffer): Int
+        @JvmStatic private external fun nativeRenderSurface(handle: Long,parameters: ByteBuffer,framing: FloatArray): Int
     }
 }

@@ -58,13 +58,30 @@ use white_balance::WhiteBalance;
 pub fn prepare(parameters: &str, is_raw: bool, temperature: f64, tint: f64,
                exposure: RawExposure, baseline: BaselineOptions,
                tonemapper: Option<u32>) -> Result<AllAdjustments, String> {
+    prepare_for(parameters, is_raw, temperature, tint, exposure, baseline, tonemapper, false)
+}
+
+/// HDR delivery peak: HLG's nominal 1000 cd/m2 against RapidRAW's 203 cd/m2
+/// reference white (BT.2408), so SDR white lands on HLG's 75 % signal.
+pub const HLG_PEAK_NITS: f32 = 1000.0;
+
+/// `hdr`: grade for HLG delivery instead of SDR. Highlights keep up to
+/// HLG_PEAK_NITS / 203 of headroom (RapidRAW's own HDR path) and the output
+/// is BT.2020, BT.709-transfer encoded, 1.0 = reference white; the P010
+/// delivery turns that into HLG.
+pub fn prepare_for(parameters: &str, is_raw: bool, temperature: f64, tint: f64,
+               exposure: RawExposure, baseline: BaselineOptions,
+               tonemapper: Option<u32>, hdr: bool) -> Result<AllAdjustments, String> {
     let value: serde_json::Value = serde_json::from_str(parameters).map_err(|e| e.to_string())?;
     if !value.is_object() || !temperature.is_finite() || !tint.is_finite() {
         return Err("Invalid parameters or as-shot white balance".into());
     }
     Ok(get_all_adjustments_from_json(&value, is_raw,
         AsShot { white_balance: WhiteBalance { temperature, tint }, exposure, ..AsShot::reference() },
-        RenderOptions { baseline, tonemapper_override: tonemapper, ..RenderOptions::default() }))
+        RenderOptions { baseline, tonemapper_override: tonemapper,
+            output_space: if hdr { color_space::OutputColorSpace::Rec2020 } else { Default::default() },
+            headroom: if hdr { hdr::Headroom::from_stops((HLG_PEAK_NITS / hdr::REFERENCE_WHITE_NITS).log2()) } else { hdr::Headroom::SDR },
+            ..RenderOptions::default() }))
 }
 
 /// C ABI: write one packed AllAdjustments block; return negative error or byte length.
@@ -75,16 +92,16 @@ pub unsafe extern "C" fn crs_rapidraw_prepare(
     json: *const u8, length: usize, temperature: f64, tint: f64,
     is_raw: u32, scene_referred: u32, dng_baseline: f32, highlight_preservation: f32,
     baseline_enabled: u32, baseline_amount: f32, compensate_highlights: u32,
-    tonemapper: i32, output: *mut u8, capacity: usize,
+    tonemapper: i32, hdr: u32, output: *mut u8, capacity: usize,
 ) -> isize {
     let size = std::mem::size_of::<AllAdjustments>();
     if json.is_null() || output.is_null() || capacity < size { return -1; }
     let Ok(text) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(json, length) }) else { return -2; };
-    let result = prepare(text, is_raw != 0, temperature, tint,
+    let result = prepare_for(text, is_raw != 0, temperature, tint,
         RawExposure { scene_referred: scene_referred != 0, dng_baseline: dng_baseline.is_finite().then_some(dng_baseline), highlight_preservation },
         BaselineOptions { baseline_exposure: (baseline_enabled != 0).then_some(baseline_amount),
                           compensate_highlight_preservation: compensate_highlights != 0 },
-        (tonemapper >= 0).then_some(tonemapper as u32));
+        (tonemapper >= 0).then_some(tonemapper as u32), hdr != 0);
     let Ok(block) = result else { return -3; };
     let bytes = bytemuck::bytes_of(&block);
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()); }
@@ -116,6 +133,15 @@ mod tests {
     }
     fn run(value: &serde_json::Value) -> AllAdjustments {
         prepare(&value.to_string(), true, 6504.0, 0.0, RawExposure::default(), BaselineOptions::default(), None).unwrap()
+    }
+    #[test] fn hdr_preparation_targets_bt2020_with_hlg_headroom() {
+        let v = defaults();
+        let sdr = run(&v);
+        let hdr = prepare_for(&v.to_string(), true, 6504.0, 0.0, RawExposure::default(), BaselineOptions::default(), None, true).unwrap();
+        assert_eq!(sdr.global.hdr_headroom, 1.0);
+        assert!((hdr.global.hdr_headroom - HLG_PEAK_NITS / hdr::REFERENCE_WHITE_NITS).abs() < 1e-3);
+        // The BT.709 transfer of the Rec.2020 output (x = 0.45 power) instead of sRGB's.
+        assert!((hdr.global.output_transfer[0] - 0.45).abs() < 1e-6, "{:?}", hdr.global.output_transfer);
     }
     #[test] fn upstream_exposure_units_and_bypass_are_preserved() {
         let mut v = defaults(); v["exposure"] = 2.0.into();
@@ -229,7 +255,7 @@ mod tests {
     }
     #[test] fn ffi_rejects_invalid_input_and_small_output() {
         let mut out=[0u8;16];
-        let rc=unsafe { crs_rapidraw_prepare(b"{}".as_ptr(),2,6504.0,0.0,1,0,0.0,0.0,0,0.0,0,-1,out.as_mut_ptr(),out.len()) };
+        let rc=unsafe { crs_rapidraw_prepare(b"{}".as_ptr(),2,6504.0,0.0,1,0,0.0,0.0,0,0.0,0,-1,0,out.as_mut_ptr(),out.len()) };
         assert_eq!(rc,-1);
         assert!(prepare("not json",true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None).is_err());
     }

@@ -125,7 +125,9 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                 val encoder by produceState<String?>(null, p, settings) { value = withContext(Dispatchers.IO) { settings.encoder(p) } }
                 if (out != null) Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
-                        Text("${out.width} × ${out.height} · ${settings.codec.label} · Rec.709 ${if (settings.codec.tenBit) "10-bit" else "8-bit"}", fontSize = 13.sp)
+                        Text("${out.width} × ${out.height} · ${settings.codec.label} · ${settings.codec.colour} ${if (settings.codec.tenBit) "10-bit" else "8-bit"}", fontSize = 13.sp)
+                        if (settings.codec.hlg) Text("HLG keeps highlights above white for HDR screens and still plays correctly on SDR ones. Grades using the AgX or ACES looks are tone mapped for SDR, so they export at SDR brightness.",
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("About %s".format(sizeText(settings.bitrateMbps * p.durationUs / 8_000_000.0)) + " · " + ExportSpeed.estimate(context, p), fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         settings.requested(p).let { (rw, rh) ->

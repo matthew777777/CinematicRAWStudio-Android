@@ -86,6 +86,7 @@ internal fun controlLabel(key: String) = labels[key]
     when (section) {
         RapidSection.Masks -> RapidMaskPanel(grade, sourceWidth, sourceHeight, tools, change)
         RapidSection.Luts -> RapidLutPanel(grade, tools.player, change)
+        RapidSection.Crop -> RapidCropPanel(grade, sourceWidth, sourceHeight, change)
         else -> {
             if (section == RapidSection.Basic) OutputRow(grade, change)
             RapidGroups(section, grade, false, change)

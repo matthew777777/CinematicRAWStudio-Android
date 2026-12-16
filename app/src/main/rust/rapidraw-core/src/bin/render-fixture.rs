@@ -107,7 +107,7 @@ fn main()->Result<(),String> {
         let precise=renderer.render16(packed)?;
         let assembled=renderer.render16_gpu_words(packed)?;
         if precise!=assembled {return Err(format!("{name}: GPU frame assembly changed high-precision output bits"));}
-        let p010=renderer.render_p010(packed,width,height)?;
+        let p010=renderer.render_p010(packed,width,height,&UNFRAMED(width,height))?;
         if p010.len()!=width as usize*height as usize*3 {return Err("P010 output size mismatch".into());}
         if p010.chunks_exact(2).any(|p|u16::from_le_bytes([p[0],p[1]])&63!=0) {return Err("P010 words are not MSB-aligned".into());}
         let y_words=width as usize*height as usize;
@@ -129,11 +129,52 @@ fn main()->Result<(),String> {
     renderer.configure(&defaults.to_string(),1.0,true)?;
     let restored=renderer.render_configured8(prepare(&defaults.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None)?)?;
     if restored!=reference.unwrap() {return Err("Resetting all host effects did not restore the exact default frame".into());}
+    check_framing_and_hlg(&mut renderer,&defaults,width,height)?;
     check_demosaic()?;
     check_camera_calibration(&defaults)?;
     check_denoise()?;
     std::fs::write(directory.join("report.json"),serde_json::to_vec_pretty(&serde_json::json!({"adapter":renderer.adapter_name,"width":width,"height":height,
         "scope":"Independent graph bring-up on synthetic linear RGBA16F; not reference image parity or throughput acceptance","cases":results})).unwrap()).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+#[allow(non_snake_case)]
+fn UNFRAMED(width:u32,height:u32)->[f32;8] {[1.0,0.0,0.0,0.0,1.0,0.0,width as f32/height as f32,0.0]}
+
+/// Framing (crop) and HLG delivery through the P010 shader.
+fn check_framing_and_hlg(renderer:&mut crs_rapidraw_core::render::RapidRenderer,defaults:&serde_json::Value,width:u32,height:u32)->Result<(),String> {
+    renderer.configure(&defaults.to_string(),1.0,true)?;
+    let sdr=prepare(&defaults.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None)?;
+    // The right half, cropped, is exactly the right half of the whole picture:
+    // its pixel centres land on source pixel centres, so nothing is resampled.
+    let whole=renderer.render_p010(sdr,width,height,&UNFRAMED(width,height))?;
+    let half=width/2;
+    let right=renderer.render_p010(sdr,half,height,&[0.5,0.0,0.5,0.0,1.0,0.0,half as f32/height as f32,0.0])?;
+    let luma=|p:&[u8],w:u32,x:u32,y:u32|u16::from_le_bytes([p[((y*w+x)*2) as usize],p[((y*w+x)*2+1) as usize]]);
+    for y in 0..height { for x in 0..half {
+        if luma(&right,half,x,y)!=luma(&whole,width,half+x,y) {return Err(format!("Cropped luma differs at {x},{y}"));}
+    }}
+    // A 2.39:1 frame letterboxes inside the 16:9-ish output: black rows at the top.
+    let wide=renderer.render_p010(sdr,width,height,&[1.0,0.0,0.0,0.0,1.0,0.0,2.39,0.0])?;
+    if (width as f32)/(height as f32)<2.39 && luma(&wide,width,width/2,0)>>6!=64 {return Err("2.39:1 frame is not letterboxed".into());}
+    // HLG: push the exposure so SDR clips. SDR flattens the highlights at the
+    // top code; HLG keeps them as a range between reference white and peak.
+    let mut bright=defaults.clone(); bright["exposure"]=1.5.into();
+    renderer.configure(&bright.to_string(),1.0,true)?;
+    let sdr=prepare(&bright.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None)?;
+    let hdr=crs_rapidraw_core::prepare_for(&bright.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None,true)?;
+    let codes=|p:&[u8]|p[..(width*height*2) as usize].chunks_exact(2).map(|c|u16::from_le_bytes([c[0],c[1]])>>6).collect::<Vec<_>>();
+    let s=codes(&renderer.render_p010(sdr,width,height,&UNFRAMED(width,height))?);
+    let mut framing=UNFRAMED(width,height); framing[7]=1.0;
+    let h=codes(&renderer.render_p010(hdr,width,height,&framing)?);
+    let clipped=|c:&[u16]|c.iter().filter(|&&v|v>=938).count() as f64/c.len() as f64;
+    let distinct=|c:&[u16]|c.iter().filter(|&&v|v>721).collect::<std::collections::BTreeSet<_>>().len();
+    println!("hlg: SDR clipped {:.1} %, HLG clipped {:.1} %; luma codes above HLG reference white: {} (SDR {}), peak {}",
+        clipped(&s)*100.0,clipped(&h)*100.0,distinct(&h),distinct(&s),h.iter().max().unwrap());
+    if clipped(&s)<0.05 {return Err("Fixture is not bright enough to test highlights".into());}
+    if clipped(&h)>=clipped(&s)/2.0 {return Err("HLG clips highlights like SDR".into());}
+    if distinct(&h)<20 {return Err("HLG has no highlight range above reference white".into());}
+    if h.iter().any(|v|!(64..=940).contains(v)) {return Err("HLG luma outside limited range".into());}
     Ok(())
 }
 

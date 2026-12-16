@@ -210,8 +210,12 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         }
         metadata = PipelineTiming.measure("preview.decode_upload") { source!!.upload(sample.sourceFrame, compute!!) }
     }
-    /** What the monitor shows besides the saved grade; never part of an export. */
-    data class View(val overlayMask: String? = null, val original: Boolean = false)
+    /** What the monitor shows besides the saved grade; never part of an export.
+     *  [framing] false shows the whole frame, uncropped (while framing or masking). */
+    data class View(val overlayMask: String? = null, val original: Boolean = false, val framing: Boolean = true)
+    private fun geometry(sample: VideoSample, framing: Boolean = true): com.matthew.crs.rapidraw.FrameGeometry =
+        if (!framing) com.matthew.crs.rapidraw.FrameGeometry(sample.asset.width, sample.asset.height)
+        else com.matthew.crs.rapidraw.FrameGeometry.of(sample.clip.grade.grade(), sample.asset.width, sample.asset.height)
     private fun viewGrade(clip: SequenceClip, view: View) =
         if (view.original) com.matthew.crs.rapidraw.RapidDefaults.schema.defaults(clip.grade.grade().output) else clip.grade.grade()
     private var renderCount = 0
@@ -220,17 +224,19 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             android.util.Log.i("PipelineTiming", PipelineTiming.snapshot())
             PipelineTiming.reset()
         }
-        val monitorScale = if (proxy) minOf(1.0, 1280.0 / maxOf(project.width, project.height)) else 1.0
-        val monitorWidth = (project.width * monitorScale).toInt().coerceAtLeast(2)
-        val monitorHeight = (project.height * monitorScale).toInt().coerceAtLeast(2)
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame))
+        // Unframed, the monitor takes the whole frame's shape.
+        val (canvasWidth, canvasHeight) = if (!view.framing && sample != null) projectSizeFor(sample.asset.width, sample.asset.height) else project.width to project.height
+        val monitorScale = if (proxy) minOf(1.0, 1280.0 / maxOf(canvasWidth, canvasHeight)) else 1.0
+        val monitorWidth = (canvasWidth * monitorScale).toInt().coerceAtLeast(2)
+        val monitorHeight = (canvasHeight * monitorScale).toInt().coerceAtLeast(2)
         if (outputs.firstOrNull()?.width != monitorWidth || outputs.firstOrNull()?.height != monitorHeight) {
             // A published monitor bitmap may still be referenced by Compose.
             outputs = Array(2) { Bitmap.createBitmap(monitorWidth, monitorHeight, Bitmap.Config.ARGB_8888) }
         }
         val out = outputs[next]; next = 1 - next
-        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: run {
-            Canvas(out).drawColor(Color.BLACK); return publish(out)
-        }
+        if (sample == null) { Canvas(out).drawColor(Color.BLACK); return publish(out) }
+        val geometry = geometry(sample, view.framing)
         check(sample.clip.legacyGrade == null) { "Reset this clip's legacy grade before rendering" }
         val key = "${sample.asset.uri}:${sample.sourceFrame}:${gradeHash(sample.clip.grade.encoded)}:$view"
         val cached = if (proxy) cache[key] else null
@@ -246,16 +252,18 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         // Fresh playback frames that already fit the monitor publish directly:
         // no Canvas scale and no extra copy. Ownership passes to Compose;
         // like publish() copies, these must never be recycled here.
-        if (cached == null && !cacheable && bitmap.width <= out.width && bitmap.height <= out.height &&
+        if (cached == null && !cacheable && geometry.isIdentity && bitmap.width <= out.width && bitmap.height <= out.height &&
             kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - out.width.toFloat() / out.height) <= 0.02f * (out.width.toFloat() / out.height)) {
             return bitmap
         }
         val canvas = Canvas(out); canvas.drawColor(Color.BLACK)
         try {
-            val scale = minOf(out.width.toFloat() / bitmap.width, out.height.toFloat() / bitmap.height)
-            val width = bitmap.width * scale; val height = bitmap.height * scale
-            canvas.drawBitmap(bitmap, null, RectF((out.width-width)/2, (out.height-height)/2,
-                (out.width+width)/2, (out.height+height)/2), paint)
+            if (geometry.isIdentity) {
+                val scale = minOf(out.width.toFloat() / bitmap.width, out.height.toFloat() / bitmap.height)
+                val width = bitmap.width * scale; val height = bitmap.height * scale
+                canvas.drawBitmap(bitmap, null, RectF((out.width-width)/2, (out.height-height)/2,
+                    (out.width+width)/2, (out.height+height)/2), paint)
+            } else drawFramed(canvas, bitmap, geometry, out.width, out.height)
         } finally { if (cached == null && (!proxy || cache[key]?.bitmap !== bitmap)) bitmap.recycle() }
         return PipelineTiming.measure("preview.present") { publish(out) }
     }
@@ -276,21 +284,60 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             if (!surfaceAttached) return false
         }
         val grade = viewGrade(sample.clip, view)
+        val framing = geometry(sample, view.framing).framing()
         return PipelineTiming.measure("preview.grade_surface") {
             runCatching {
-                compute!!.renderSurface(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) })
+                compute!!.renderSurface(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) }, framing)
             }.getOrElse { android.util.Log.w("ProjectFrameRenderer", "Surface render failed", it); false }
         }
     }
 
-    fun renderP010(project: SequenceProject, frame: Long, image: android.media.Image) {
+    /** [hdr]: HLG / BT.2020 instead of BT.709 SDR. */
+    fun renderP010(project: SequenceProject, frame: Long, image: android.media.Image, hdr: Boolean = false) {
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame))
         if (sample == null) {
             check(P010Output.black(image, project.width, project.height)) { "Encoder did not expose writable P010 planes" }
             return
         }
         prepare(sample)
-        compute!!.writeP010(sample.clip.grade.grade(), metadata!!, image, project.width, project.height)
+        compute!!.writeP010(sample.clip.grade.grade(), metadata!!, image, project.width, project.height, geometry(sample).framing(), hdr)
+    }
+
+    /** One frame for a still, framed by its grade, at the renderer's resolution (full for a non-proxy renderer): 8-bit, for JPEG. */
+    fun still8(project: SequenceProject, frame: Long): Bitmap {
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: error("No picture at this frame")
+        prepare(sample)
+        val graded = compute!!.render(sample.clip.grade.grade(), metadata!!)
+        val g = geometry(sample)
+        if (g.isIdentity) return graded
+        val scale = graded.width.toDouble() / g.sourceWidth  // graded frame vs full resolution
+        val out = Bitmap.createBitmap((g.outputWidth * scale).toInt().coerceAtLeast(2), (g.outputHeight * scale).toInt().coerceAtLeast(2), Bitmap.Config.ARGB_8888)
+        drawFramed(Canvas(out).apply { drawColor(Color.BLACK) }, graded, g, out.width, out.height)
+        graded.recycle()
+        return out
+    }
+
+    /** 16-bit framed still: width, height and RGB samples (display-encoded, 0..65535). */
+    fun still16(project: SequenceProject, frame: Long): Triple<Int, Int, ShortArray> {
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: error("No picture at this frame")
+        prepare(sample)
+        val session = compute!!
+        val halves = session.render16(sample.clip.grade.grade(), metadata!!)
+        return com.matthew.crs.rapidraw.StillImage.frame16(halves, session.outputWidth, session.outputHeight, geometry(sample))
+    }
+
+    private fun drawFramed(canvas: Canvas, bitmap: Bitmap, geometry: com.matthew.crs.rapidraw.FrameGeometry, width: Int, height: Int) {
+        val aspect = (geometry.outputWidth / geometry.outputHeight).toFloat()
+        val w = minOf(width.toFloat(), height * aspect); val h = w / aspect
+        val left = (width - w) / 2; val top = (height - h) / 2
+        val toBitmap = android.graphics.Matrix().apply {
+            setValues(geometry.destinationToBitmap(bitmap.width, bitmap.height, left, top, w, h) + floatArrayOf(0f, 0f, 1f))
+        }
+        val toCanvas = android.graphics.Matrix()
+        check(toBitmap.invert(toCanvas)) { "Framing cannot be drawn" }
+        canvas.save(); canvas.clipRect(left, top, left + w, top + h)
+        canvas.drawBitmap(bitmap, toCanvas, paint)
+        canvas.restore()
     }
     /** The clip at [frame] with [grade], at most [size] px wide: LUT previews. */
     fun preview(project: SequenceProject, frame: Long, grade: com.matthew.crs.rapidraw.RapidRawGrade, size: Int): Bitmap? {

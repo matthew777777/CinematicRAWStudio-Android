@@ -27,7 +27,9 @@ The app keeps the original camera recording separate from the creative edit. You
 
 The **Video scopes** menu shows an RGB histogram and luma waveform. These scopes describe the displayed, graded image; they are not raw sensor histograms. Double-tap a grading slider or its numeric readout to reset it.
 
-AI inference/models, generated patches, depth/normal-map effects, negative-film conversion and advanced geometry are not included. Imported grades with active unsupported tools fail explicitly rather than render an incomplete grade.
+AI inference/models, generated patches, depth/normal-map effects, negative-film conversion and lens/perspective geometry are not included.
+
+The **Crop** tab frames a take with RapidRAW's own geometry keys: shapes (original, 16:9, 2.39:1, 1.85:1, 4:3, 1:1, 4:5, 9:16), size, straighten (±45°, always cropped clear of black corners), quarter turns and flips. Framing is applied after grading, so masks, vignette and scopes use the whole frame. A single take exports at its frame's shape (a 9:16 crop makes a 9:16 file); in a sequence, framed clips are letterboxed into the canvas. Imported grades with active unsupported tools fail explicitly rather than render an incomplete grade.
 
 ### Edit a sequence
 - Create and reopen saved projects.
@@ -41,7 +43,8 @@ Video follows the mixed audio's output clock. Preview uses a labelled half-size 
 ### Export
 | Export | What it contains |
 |---|---|
-| MP4 video | The edited grade and timeline, with optional mixed AAC audio. Hardware-supported H.264 or HEVC; HEVC Main10 is available where the device supports it. |
+| MP4 video | The edited grade and timeline, with optional mixed AAC audio. Hardware-supported H.264 or HEVC; HEVC Main10 is available where the device supports it, plain (Rec.709) or as **HDR HLG** (BT.2100: BT.2020 primaries, 1000 cd/m² peak, SDR white at 203 cd/m²), which keeps RAW highlights above white and still plays on SDR screens. AgX and ACES looks are tone mapped for SDR, so with them HLG files stay at SDR brightness. |
+| Still frame | Editor menu → Save frame: the graded, framed frame as JPEG or uncompressed 16-bit TIFF at full resolution, or the original RAW frame as DNG. |
 | Original CinemaDNG + WAV | Original recorded RAW frames, capture metadata/calibration and source audio. Creative grades and timeline trims are not baked into this conversion. |
 | CRAW Dense | A lossless conversion of the source take to codec 5 in its original directory. It preserves source samples, metadata, audio and motion data, verifies the new file completely, and only then offers to keep or delete the original. No original is removed automatically. See [the conversion workflow](docs/compact-conversion.md). |
 

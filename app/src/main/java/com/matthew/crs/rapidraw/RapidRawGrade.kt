@@ -4,7 +4,7 @@ package com.matthew.crs.rapidraw
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class RapidSection(val title: String, val key: String) { Basic("Basic","basic"), Curves("Curves","curves"), Color("Color","color"), Details("Details","details"), Effects("Effects","effects"), Luts("LUT","luts"), Masks("Masks","masks") }
+enum class RapidSection(val title: String, val key: String) { Basic("Basic","basic"), Curves("Curves","curves"), Color("Color","color"), Details("Details","details"), Effects("Effects","effects"), Luts("LUT","luts"), Masks("Masks","masks"), Crop("Crop","crop") }
 enum class RapidOutput(val title: String) { Upstream("RapidRAW"), FilamentAgX("AgX · Filament"), Aces2("ACES 2.0") }
 /** Encoding a scene-referred LUT expects; order matches set_crs_lut_input. */
 enum class LutInput(val title: String) { VLog("V-Log"), SLog3("S-Log3 / S-Gamut3.Cine"), LogC3("LogC3 / AWG3") }
@@ -31,6 +31,7 @@ class RapidSchema(defaultsJson: String, schemaJson: String) {
     fun range(key: String): ParameterRange? = schema.getJSONObject("ranges").optJSONObject(key)?.let { ParameterRange(it.getDouble("min"),it.getDouble("max"),it.getDouble("step")) }
     fun sectionKeys(section: RapidSection): List<String> = when(section) {
         RapidSection.Masks -> listOf("masks")
+        RapidSection.Crop -> listOf("crop", "rotation", "orientationSteps", "flipHorizontal", "flipVertical", "aspectRatio")
         RapidSection.Luts -> keys.filter { it.startsWith("lut") }
         else -> schema.getJSONObject("sections").getJSONArray(section.key).let { a -> (0 until a.length()).map(a::getString) }.filterNot { it.startsWith("lut") }
     }

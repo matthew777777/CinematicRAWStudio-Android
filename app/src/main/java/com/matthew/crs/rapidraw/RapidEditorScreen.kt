@@ -57,7 +57,7 @@ import kotlinx.coroutines.*
             val loaded=withContext(Dispatchers.IO) {
                 val asset=ProjectMedia.importRaw(context,source)
                 val stored=RapidGradeStore.load(context,source.toString(),RapidDefaults.schema) ?: RapidDefaults.schema.defaults()
-                val (pw,ph)=projectSizeFor(asset.width,asset.height)
+                val (pw,ph)=framedProjectSize(asset.width,asset.height,stored)
                 SequenceProject(name=asset.name.substringBeforeLast('.'),width=pw,height=ph,
                     rate=FrameRate.fromFps(asset.fps)).append(asset,grade=RapidGradeSnapshot(stored.encode()))
             }
@@ -69,7 +69,9 @@ import kotlinx.coroutines.*
     LaunchedEffect(saved,project?.id) {
         val current=project
         if(source!=null && current!=null) {
-            val updated=current.copy(clips=current.clips.map { it.copy(grade=RapidGradeSnapshot(saved)) })
+            // A single take exports at its frame's shape: a 9:16 crop makes a 9:16 file.
+            val (pw,ph)=current.assets.first().let { framedProjectSize(it.width,it.height,grade) }
+            val updated=current.copy(width=pw,height=ph,clips=current.clips.map { it.copy(grade=RapidGradeSnapshot(saved)) })
             project=updated; player?.update(updated)
             try {
                 withContext(Dispatchers.IO) { RapidGradeStore.save(context,source.toString(),grade) }
@@ -104,12 +106,37 @@ import kotlinx.coroutines.*
                 IconButton(enabled=redo.isNotEmpty(),onClick={ undo.add(saved); saved=redo.removeAt(redo.lastIndex) }) { Icon(Icons.AutoMirrored.Filled.Redo,"Redo") }
                 IconButton(enabled=project!=null,onClick={ player?.pause(); export=true }) { Icon(Icons.Default.FileUpload,"Export") }
                 var menu by remember { mutableStateOf(false) }
+                val stillScope=rememberCoroutineScope()
+                var stillFrame by remember { mutableStateOf(0L) }
+                var saving by remember { mutableStateOf(false) }
+                val stillLaunchers=StillFormat.entries.associateWith { format ->
+                    androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument(format.mime)) { uri ->
+                        val p=project ?: return@rememberLauncherForActivityResult
+                        if(uri==null) { player?.let { it.seek(it.index) }; return@rememberLauncherForActivityResult }
+                        saving=true
+                        stillScope.launch {
+                            val failure=withContext(Dispatchers.IO) { runCatching { FrameStills.save(context,p,stillFrame,format,uri) }.exceptionOrNull() }
+                            saving=false; player?.let { it.seek(it.index) }
+                            android.widget.Toast.makeText(context,failure?.let { "Cannot save the frame: ${it.message}" } ?: "Saved ${format.title.substringBefore(" ·")} frame",android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                if(saving) LinearProgressIndicator(Modifier.width(32.dp))
                 Box {
                     IconButton(onClick={menu=true}) { Icon(Icons.Default.MoreVert,"More") }
                     DropdownMenu(menu,{menu=false}) {
                         DropdownMenuItem({Text("Copy grade")},{ menu=false; SettingsClipboard.copy(context,RapidGradeSnapshot(saved)) })
                         DropdownMenuItem({Text("Paste grade")},{ menu=false; SettingsClipboard.copied?.let { change(it.grade()) } },enabled=SettingsClipboard.copied!=null)
                         DropdownMenuItem({Text("Reset grade")},{ menu=false; reset=true })
+                        HorizontalDivider()
+                        StillFormat.entries.forEach { format ->
+                            DropdownMenuItem({Text("Save frame · ${format.title}")},{
+                                menu=false; val p=project ?: return@DropdownMenuItem
+                                // The still renders at full resolution in its own session: free the preview's GPU memory first.
+                                player?.pause(); stillFrame=player?.index ?: 0L; player?.releaseForExport()
+                                stillLaunchers.getValue(format).launch(FrameStills.name(p,stillFrame,format))
+                            },enabled=project!=null && !saving)
+                        }
                     }
                 }
             }
@@ -145,6 +172,7 @@ import kotlinx.coroutines.*
                                 shown?.let { Image(it.asImageBitmap(),"Graded frame",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
                             }
                             if(shown!=null && asset!=null && tools.section==RapidSection.Masks && player?.playing==false) RapidMaskCanvas(tools,grade,asset.width,asset.height,shown.width,shown.height,::change)
+                            if(shown!=null && asset!=null && tools.section==RapidSection.Crop && player?.playing==false) RapidCropCanvas(grade,asset.width,asset.height,shown.width,shown.height,::change)
                             PreviewScopes { player?.frame ?: chart }
                             if(shown==null && error==null) CircularProgressIndicator()
                         }

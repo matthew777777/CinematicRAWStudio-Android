@@ -13,9 +13,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 
-enum class ExportVideoCodec(val label: String, val mime: String, val tenBit: Boolean = false) {
+enum class ExportVideoCodec(val label: String, val mime: String, val tenBit: Boolean = false, val hlg: Boolean = false) {
     AVC("H.264 / AVC", "video/avc"), HEVC("HEVC · 8-bit", "video/hevc"),
-    HEVC10("HEVC Main10 · 10-bit", "video/hevc", true)
+    HEVC10("HEVC Main10 · 10-bit", "video/hevc", true),
+    /** BT.2100 HLG, BT.2020 primaries, 1000 cd/m2 peak: RAW highlights kept as HDR. */
+    HLG("HDR · HLG · 10-bit", "video/hevc", true, true);
+    val colour: String get() = if (hlg) "BT.2020 HLG" else "Rec.709"
 }
 enum class ExportOutput { MP4, ORIGINAL_CINEMA_DNG, CRAW_COMPACT }
 
@@ -71,8 +74,8 @@ data class ExportSettings(val codec: ExportVideoCodec = ExportVideoCodec.AVC,
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateMbps * 1_000_000)
             setFloat(MediaFormat.KEY_FRAME_RATE, out.rate.fps.toFloat())
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            setInteger(MediaFormat.KEY_COLOR_STANDARD, if (codec.hlg) MediaFormat.COLOR_STANDARD_BT2020 else MediaFormat.COLOR_STANDARD_BT709)
+            setInteger(MediaFormat.KEY_COLOR_TRANSFER, if (codec.hlg) MediaFormat.COLOR_TRANSFER_HLG else MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
             setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
         }
     }
@@ -101,7 +104,7 @@ object SequenceExporter {
         val folder = File(context.cacheDir, "sequence-export-${UUID.randomUUID()}").apply { mkdirs() }
         val video = File(folder, "video.mp4"); val audio = File(folder, "audio.m4a")
         try {
-            if (settings.codec.tenBit) encodeVideo10(context, project, settings, encoder, video) { progress(it * 0.85f, "Rendering 10-bit edited frames") }
+            if (settings.codec.tenBit) encodeVideo10(context, project, settings, encoder, video) { progress(it * 0.85f, if (settings.codec.hlg) "Rendering HLG HDR frames" else "Rendering 10-bit edited frames") }
             else encodeVideo(context, project, settings, encoder, video) { progress(it * 0.85f, "Rendering edited frames") }
             currentCoroutineContext().ensureActive()
             val withAudio = settings.audio && SequenceSchedule(project).audioBetween(0, project.durationUs).isNotEmpty()
@@ -154,7 +157,7 @@ object SequenceExporter {
                             val capacity = codec.getInputBuffer(slot)?.capacity() ?: error("Main10 encoder has no input buffer")
                             val image = codec.getInputImage(slot) ?: error("Main10 encoder did not expose writable P010 images")
                             try {
-                                com.matthew.crs.PipelineTiming.measure("export.render_p010") { renderer.renderP010(project, frame, image) }
+                                com.matthew.crs.PipelineTiming.measure("export.render_p010") { renderer.renderP010(project, frame, image, settings.codec.hlg) }
                                 com.matthew.crs.PipelineTiming.measure("codec.p010_submit") { codec.queueInputBuffer(slot, 0, capacity, project.rate.time(frame), 0) }
                             } finally { runCatching { image.close() } }
                             lastProgress = android.os.SystemClock.elapsedRealtime()

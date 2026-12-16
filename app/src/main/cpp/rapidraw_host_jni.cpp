@@ -16,7 +16,7 @@
 extern "C" size_t crs_rapidraw_parameter_size();
 extern "C" int32_t crs_rapidraw_set_output(uint8_t*, size_t, uint32_t);
 extern "C" intptr_t crs_rapidraw_prepare(const uint8_t*, size_t, double, double,
-    uint32_t, uint32_t, float, float, uint32_t, float, uint32_t, int32_t, uint8_t*, size_t);
+    uint32_t, uint32_t, float, float, uint32_t, float, uint32_t, int32_t, uint32_t, uint8_t*, size_t);
 extern "C" void* crs_rapidraw_renderer_new(uint32_t,uint32_t);
 extern "C" void crs_rapidraw_renderer_free(void*);
 extern "C" int32_t crs_rapidraw_upload(void*, const uint16_t*, size_t, uint32_t);
@@ -28,7 +28,8 @@ extern "C" int32_t crs_rapidraw_upload_camera(void*,const uint16_t*,size_t,const
 extern "C" int32_t crs_rapidraw_attach_surface(void*,void*);
 extern "C" void crs_rapidraw_detach_surface(void*);
 extern "C" void crs_rapidraw_set_surface_size(void*,uint32_t,uint32_t);
-extern "C" int32_t crs_rapidraw_render_surface(const void*,const uint8_t*,size_t);
+extern "C" int32_t crs_rapidraw_render_surface(const void*,const uint8_t*,size_t,const float*);
+extern "C" int32_t crs_rapidraw_render16(const void*,const uint8_t*,size_t,uint16_t*,size_t);
 
 static void renderError(JNIEnv* env) {
     std::vector<uint8_t> bytes(4096);
@@ -133,11 +134,12 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeSetSurfaceSize(JNIEnv*,j
     if (width > 0 && height > 0) crs_rapidraw_set_surface_size(reinterpret_cast<void*>(handle), static_cast<uint32_t>(width), static_cast<uint32_t>(height));
 }
 extern "C" JNIEXPORT jint JNICALL
-Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRenderSurface(JNIEnv* env,jclass,jlong handle,jobject parameters) {
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRenderSurface(JNIEnv* env,jclass,jlong handle,jobject parameters,jfloatArray framingArray) {
     auto* bytes=static_cast<uint8_t*>(env->GetDirectBufferAddress(parameters));
     const auto capacity=env->GetDirectBufferCapacity(parameters);
-    if (!bytes || capacity < 0) { renderError(env); return 0; }
-    const int code = crs_rapidraw_render_surface(reinterpret_cast<void*>(handle), bytes, static_cast<size_t>(capacity));
+    if (!bytes || capacity < 0 || !framingArray || env->GetArrayLength(framingArray) != 7) { renderError(env); return 0; }
+    float framing[7]; env->GetFloatArrayRegion(framingArray, 0, 7, framing);
+    const int code = crs_rapidraw_render_surface(reinterpret_cast<void*>(handle), bytes, static_cast<size_t>(capacity), framing);
     if (code < 0) { renderError(env); return 0; }
     return code;
 }
@@ -146,7 +148,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_matthew_crs_rapidraw_RapidHost_nativePrepare(JNIEnv* env, jclass, jbyteArray json,
     jdouble temperature, jdouble tint, jboolean raw, jboolean scene,
     jfloat dngBaseline, jfloat preservation, jboolean baselineEnabled, jfloat baseline,
-    jboolean compensate, jint tonemapper, jint outputMode) {
+    jboolean compensate, jint tonemapper, jint outputMode, jboolean hdr) {
     if (!json) return nullptr;
     const auto length = env->GetArrayLength(json);
     std::vector<uint8_t> text(static_cast<size_t>(length));
@@ -155,7 +157,7 @@ Java_com_matthew_crs_rapidraw_RapidHost_nativePrepare(JNIEnv* env, jclass, jbyte
     std::vector<uint8_t> buffer(crs_rapidraw_parameter_size());
     const auto result = crs_rapidraw_prepare(text.data(), length,
         temperature, tint, raw, scene, dngBaseline, preservation,
-        baselineEnabled, baseline, compensate, tonemapper, buffer.data(), buffer.size());
+        baselineEnabled, baseline, compensate, tonemapper, hdr ? 1u : 0u, buffer.data(), buffer.size());
     if (result < 0 || crs_rapidraw_set_output(buffer.data(), buffer.size(), static_cast<uint32_t>(outputMode)) != 0) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "RapidRAW parameter preparation failed");
         return nullptr;
@@ -176,16 +178,17 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativePick(JNIEnv* env,jclass,
 }
 
 // The graded RGB16F frame is fitted and converted to P010 entirely on Vulkan.
-extern "C" int32_t crs_rapidraw_render_p010(const void*,const uint8_t*,size_t,uint32_t,uint32_t,uint8_t*,size_t);
+extern "C" int32_t crs_rapidraw_render_p010(const void*,const uint8_t*,size_t,uint32_t,uint32_t,const float*,uint8_t*,size_t);
 extern "C" JNIEXPORT void JNICALL
-Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeP010(JNIEnv* env,jclass,jlong handle,jobject parameters,jobject image,jint width,jint height) {
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeP010(JNIEnv* env,jclass,jlong handle,jobject parameters,jobject image,jint width,jint height,jfloatArray framingArray) {
     auto* params=static_cast<uint8_t*>(env->GetDirectBufferAddress(parameters));
     const auto size=env->GetDirectBufferCapacity(parameters);
-    if(!params||size<0||width<2||height<2||width%2||height%2) {
+    if(!params||size<0||width<2||height<2||width%2||height%2||!framingArray||env->GetArrayLength(framingArray)!=8) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Invalid P010 parameters");return;
     }
+    float framing[8]; env->GetFloatArrayRegion(framingArray,0,8,framing);
     std::vector<uint16_t> pixels(size_t(width)*height*3/2);
-    if(crs_rapidraw_render_p010(reinterpret_cast<void*>(handle),params,size_t(size),uint32_t(width),uint32_t(height),reinterpret_cast<uint8_t*>(pixels.data()),pixels.size()*2)!=0){renderError(env);return;}
+    if(crs_rapidraw_render_p010(reinterpret_cast<void*>(handle),params,size_t(size),uint32_t(width),uint32_t(height),framing,reinterpret_cast<uint8_t*>(pixels.data()),pixels.size()*2)!=0){renderError(env);return;}
     const auto* chroma=pixels.data()+size_t(width)*height;
     if(p010PlanesToImage(env,image,pixels.data(),chroma,width,height)!=0 && !env->ExceptionCheck()) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Encoder did not expose writable P010 planes");
@@ -227,4 +230,15 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeConfigure(JNIEnv* env,jc
     uint32_t dims[2]{};
     if(crs_rapidraw_configure(reinterpret_cast<void*>(handle),text.data(),text.size(),scale,raw,dims)!=0){renderError(env);return nullptr;}
     auto result=env->NewIntArray(2);if(result) {const jint values[2]={jint(dims[0]),jint(dims[1])};env->SetIntArrayRegion(result,0,2,values);}return result;
+}
+
+// The graded frame as RGBA half floats (display-encoded, 1.0 = white): 16-bit stills.
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRender16(JNIEnv* env,jclass,jlong handle,jobject parameters,jshortArray output) {
+    auto* bytes=static_cast<uint8_t*>(env->GetDirectBufferAddress(parameters));
+    const auto capacity=env->GetDirectBufferCapacity(parameters);
+    if(!bytes||capacity<0||!output){env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Invalid 16-bit render buffers");return;}
+    std::vector<uint16_t> words(static_cast<size_t>(env->GetArrayLength(output)));
+    if(crs_rapidraw_render16(reinterpret_cast<void*>(handle),bytes,static_cast<size_t>(capacity),words.data(),words.size())!=0){renderError(env);return;}
+    env->SetShortArrayRegion(output,0,static_cast<jsize>(words.size()),reinterpret_cast<const jshort*>(words.data()));
 }

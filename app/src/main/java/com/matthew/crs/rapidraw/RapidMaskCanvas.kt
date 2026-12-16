@@ -50,7 +50,7 @@ import kotlin.math.*
     /** Keeps the picture in step with the panel; masks only show while their section is open. */
     @Composable fun Sync(grade: RapidRawGrade?, open: Boolean = true) {
         val mask = if (open && section == RapidSection.Masks && (tint || touching)) grade?.let(::select)?.first?.optString("id") else null
-        val view = ProjectFrameRenderer.View(mask, comparing)
+        val view = ProjectFrameRenderer.View(mask, comparing, framing = !(open && section in setOf(RapidSection.Masks, RapidSection.Crop)))
         LaunchedEffect(player, view) { player?.show(view) }
     }
     fun select(grade: RapidRawGrade): Pair<JSONObject, JSONObject>? {

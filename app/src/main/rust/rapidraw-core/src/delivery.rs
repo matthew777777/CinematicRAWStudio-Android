@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // GPU encoder-delivery adapter; no image-grading arithmetic here.
 use crate::render::GpuContext;
-use wgpu::util::DeviceExt;
 pub struct P010Delivery {
-    pub width:u32,pub height:u32,
+    pub width:u32,pub height:u32,source_width:u32,source_height:u32,
     pipeline:wgpu::ComputePipeline,output:wgpu::Buffer,readback:wgpu::Buffer,params:wgpu::Buffer,
 }
 impl P010Delivery {
@@ -16,10 +15,18 @@ impl P010Delivery {
         let pipeline=device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {label:Some("RapidRAW P010 delivery"),layout:None,module:&shader,entry_point:Some("main"),compilation_options:Default::default(),cache:crate::render::pipeline_cache()});
         let output=device.create_buffer(&wgpu::BufferDescriptor {label:Some("GPU P010 planes"),size,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_SRC,mapped_at_creation:false});
         let readback=device.create_buffer(&wgpu::BufferDescriptor {label:Some("Pooled P010 readback"),size,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
-        let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("P010 fit dimensions"),contents:bytemuck::cast_slice(&[source_width,source_height,width,height]),usage:wgpu::BufferUsages::UNIFORM});
-        Ok(Self {width,height,pipeline,output,readback,params})
+        let params=device.create_buffer(&wgpu::BufferDescriptor {label:Some("P010 framing"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        Ok(Self {width,height,source_width,source_height,pipeline,output,readback,params})
     }
-    pub fn run(&self,context:&GpuContext,graded:&wgpu::TextureView)->Result<Vec<u8>,String> {
+    /// `framing`: the 2x3 framed->source map (FrameGeometry.toSource), the
+    /// framed picture's width / height, and 1 for HLG (0 = BT.709 SDR).
+    pub fn run(&self,context:&GpuContext,graded:&wgpu::TextureView,framing:&[f32;8])->Result<Vec<u8>,String> {
+        if framing.iter().any(|v|!v.is_finite())||framing[6]<=0.0 {return Err("Invalid framing".into());}
+        let mut block=[0u8;64];
+        block[..16].copy_from_slice(bytemuck::cast_slice(&[self.source_width,self.source_height,self.width,self.height]));
+        let floats:[f32;12]=[framing[0],framing[1],framing[2],0.0,framing[3],framing[4],framing[5],0.0,framing[6],framing[7],0.0,0.0];
+        block[16..].copy_from_slice(bytemuck::cast_slice(&floats));
+        context.queue.write_buffer(&self.params,0,&block);
         let bindings=context.device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("P010 delivery bindings"),layout:&self.pipeline.get_bind_group_layout(0),entries:&[
             wgpu::BindGroupEntry {binding:0,resource:wgpu::BindingResource::TextureView(graded)},
             wgpu::BindGroupEntry {binding:1,resource:self.output.as_entire_binding()},
