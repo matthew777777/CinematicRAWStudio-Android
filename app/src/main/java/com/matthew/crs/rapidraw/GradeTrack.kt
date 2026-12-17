@@ -23,7 +23,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlin.math.abs
+
+private const val GRADE_STEP_MS = 32L
 
 /** What a moving finger means for a slider inside a scrolling panel. */
 internal enum class DragIntent { Undecided, Slide, Scroll }
@@ -49,6 +53,12 @@ internal fun dragIntent(dx: Float, dy: Float, slop: Float): DragIntent = when {
     val onBegin by rememberUpdatedState(begin); val onEnd by rememberUpdatedState(end)
     val haptics = LocalHapticFeedback.current
     var sliding by remember { mutableStateOf(false) }
+    // While sliding, the handle is drawn at the finger itself, on every screen frame.
+    // The grade follows at a steady pace: each step costs far more than moving a handle.
+    val held = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(sliding) {
+        if (sliding) snapshotFlow { held.floatValue }.conflate().collect { if (sliding) onChange(it); delay(GRADE_STEP_MS) }
+    }
     val empty = MaterialTheme.colorScheme.secondaryContainer; val mark = MaterialTheme.colorScheme.onSecondaryContainer
     Canvas(Modifier.fillMaxWidth().height(44.dp)
         .pointerInput(Unit) {
@@ -69,14 +79,14 @@ internal fun dragIntent(dx: Float, dy: Float, slop: Float): DragIntent = when {
                         if (intent == DragIntent.Undecided) {
                             intent = dragIntent(travel.x, travel.y, slop)
                             if (intent == DragIntent.Scroll) break
-                            if (intent == DragIntent.Slide) { start = now; from = finger.position.x; sliding = true; onBegin() }
+                            if (intent == DragIntent.Slide) { start = now; from = finger.position.x; held.floatValue = now; sliding = true; onBegin() }
                         }
                         if (intent == DragIntent.Slide) {
                             finger.consume()
-                            onChange((start + (finger.position.x - from) / (size.width - 2 * inset)).coerceIn(0f, 1f))
+                            held.floatValue = (start + (finger.position.x - from) / (size.width - 2 * inset)).coerceIn(0f, 1f)
                         }
                     }
-                } finally { if (sliding) { sliding = false; onEnd() } }
+                } finally { if (sliding) { onChange(held.floatValue); sliding = false; onEnd() } }
                 if (moved || up == 0L || up - down.uptimeMillis > viewConfiguration.longPressTimeoutMillis) { tapTime = 0L; return@awaitEachGesture }
                 if (tapTime != 0L && down.uptimeMillis - tapTime < viewConfiguration.doubleTapTimeoutMillis && (down.position - tapAt).getDistance() < reach) {
                     tapTime = 0L; haptics.performHapticFeedback(HapticFeedbackType.LongPress); onReset()
@@ -93,7 +103,7 @@ internal fun dragIntent(dx: Float, dy: Float, slop: Float): DragIntent = when {
         val inset = 10.dp.toPx(); val width = size.width - 2 * inset; val middle = size.height / 2
         val thick = 16.dp.toPx(); val gap = 6.dp.toPx(); val outer = 8.dp.toPx(); val inner = 2.dp.toPx()
         val left = 0f; val right = size.width
-        val at = inset + position * width; val home = inset + rest * width
+        val at = inset + (if (sliding) held.floatValue else position) * width; val home = inset + rest * width
         val colours = gradient?.let { Brush.horizontalGradient(it, inset, inset + width) }
         fun part(from: Float, to: Float, brush: Brush) {
             if (to - from < 1f) return

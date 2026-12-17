@@ -55,13 +55,15 @@ import kotlinx.coroutines.*
     var continuous by remember { mutableStateOf(false) }
     var recorded by remember { mutableStateOf(false) }
     val gesture=RapidEditGesture(begin={if(!continuous){continuous=true;recorded=false}},end={continuous=false;recorded=false})
-    val grade=remember(saved) { RapidDefaults.schema.decode(saved) }
+    // The grade just made by a control need not be parsed back from its own text.
+    val made=remember { arrayOfNulls<RapidRawGrade>(1) }
+    val grade=remember(saved) { made[0]?.takeIf { it.encode()==saved } ?: RapidDefaults.schema.decode(saved) }
     var chart by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     fun change(next: RapidRawGrade) {
         val encoded=next.encode()
         if(encoded==saved) return
         if(!continuous || !recorded) {undo.add(saved);if(undo.size>80)undo.removeAt(0);recorded=continuous}
-        redo.clear(); saved=encoded
+        redo.clear(); made[0]=next; saved=encoded
     }
     val lastTools by rememberUpdatedState(tools)
     DisposableEffect(source) { onDispose {
