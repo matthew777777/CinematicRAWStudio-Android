@@ -7,7 +7,8 @@ import kotlin.math.roundToLong
 
 fun newId(): String = UUID.randomUUID().toString()
 enum class TrackKind { VIDEO, AUDIO }
-enum class AssetKind { CRAW, AUDIO }
+/** PHOTO: one RAW still of any camera, edited as a one-frame project. */
+enum class AssetKind { CRAW, AUDIO, PHOTO }
 
 data class FrameRate(val numerator: Int = 30, val denominator: Int = 1) {
     init { require(numerator in 1..240000 && denominator in 1..10000) }
@@ -72,7 +73,7 @@ data class SequenceProject(
         require(clips.map { it.id }.distinct().size == clips.size)
         assets.forEach { a ->
             require(a.durationUs in 1..86_400_000_000L && a.uri.isNotBlank())
-            if (a.kind == AssetKind.CRAW) require(a.frames > 0 && a.fps.isFinite() && a.fps > 0 && a.width > 0 && a.height > 0) { "Unreadable source ${a.name}" }
+            if (a.kind != AssetKind.AUDIO) require(a.frames > 0 && a.fps.isFinite() && a.fps > 0 && a.width > 0 && a.height > 0) { "Unreadable source ${a.name}" }
         }
         tracks.forEach { require(it.gain.isFinite() && it.gain in 0f..4f) }
         clips.forEach { c ->
@@ -80,7 +81,7 @@ data class SequenceProject(
             require(c.startUs >= 0 && c.endUs <= 86_400_000_000L && c.inUs >= 0 && c.durationUs > 0)
             require(c.inUs + c.durationUs <= a.durationUs) { "Trim extends beyond ${a.name}" }
             require(c.gain.isFinite() && c.gain in 0f..4f)
-            require(t.kind != TrackKind.VIDEO || a.kind == AssetKind.CRAW)
+            require(t.kind != TrackKind.VIDEO || a.kind != AssetKind.AUDIO)
             require(t.kind != TrackKind.AUDIO || a.hasAudio)
         }
         tracks.forEach { t ->

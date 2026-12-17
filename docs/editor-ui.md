@@ -10,7 +10,9 @@ The library opens a single take for grading or opens **Projects** for sequence e
 - In the single-take editor, select a grading section in the adjustment panel. In a project, select a video clip and open **Grade** in the inspector.
 - Use Basic, Curves, Color, Details, Effects, LUT and Masks to adjust the grade. Controls are in groups that fold; a dot marks a group you changed, and its eye turns it off without losing the values. Hold the compare button next to the transport to see the picture before grading. The preview shows the current grade on the displayed frame.
 - Tap the **Video scopes** icon at the top right of the preview or sequence monitor, then choose **RGB histogram**, **Luma waveform**, or **Off**. These scopes sample the displayed image at up to four updates per second. Their values describe the output after grading and the display transform.
-- Double-tap a grading slider or its numeric readout to restore its default. Tap the readout once to enter an exact value. Temperature and tint defaults apply zero offset to as-shot white balance.
+- Drag a slider sideways to change it. The value moves from where it was, so touching a slider, or scrolling the panel over it, changes nothing.
+- Double-tap a slider, its name or its number to restore its default. Tap the number once to enter an exact value.
+- White balance is in kelvin (2000 to 50000 K) with an absolute tint. Until it is changed it follows the camera's as-shot values, frame by frame; a changed value is fixed for the whole take. Older grades keep their look and show the kelvin value they amount to. Masks shift the picture's white balance in relative steps.
 - Saved single-take grades follow their source into projects; project grades are stored per clip. The transport supports play/pause, scrubbing and frame stepping.
 
 ## LUTs

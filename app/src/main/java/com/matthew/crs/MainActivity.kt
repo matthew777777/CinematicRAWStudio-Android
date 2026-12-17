@@ -22,7 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -44,7 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Top-level places (bottom navigation); the editor and a project open full screen over them. */
-enum class Tab(val title: String) { Library("Library"), Projects("Projects"), Exports("Exports") }
+enum class Tab(val title: String) { Library("Library"), Photos("Photos"), Projects("Projects"), Exports("Exports") }
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -67,6 +68,12 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         Thread { RapidComputeSession.savePipelineCache() }.start()
+    }
+
+    // Thumbnails are on disk: in the background, or when memory is short, they need not stay in memory.
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) { com.matthew.crs.photo.PhotoThumbs.trim(); Thumbs.cache.evictAll() }
     }
 
     // Dialogs, the keyboard and other apps can bring the bars back.
@@ -148,6 +155,8 @@ class MainActivity : ComponentActivity() {
                         checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                         notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 }
+                // Scroll position and search of each tab survive the other tabs and the editor.
+                val places = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 val uri = open
                 val editing = rapidPreview || projectId != null || uri != null
                 if (!warmed && editing) {
@@ -161,18 +170,21 @@ class MainActivity : ComponentActivity() {
                     }
                     uri != null -> {
                         BackHandler { open = null }
-                        com.matthew.crs.rapidraw.RapidEditorScreen(onBack = { open = null }, source = Uri.parse(uri))
+                        com.matthew.crs.rapidraw.RapidEditorScreen(onBack = { open = null }, source = Uri.parse(uri),
+                            // Back from the photo leads to where it is kept.
+                            onEditPhoto = { tab = Tab.Photos; open = it.toString() })
                     }
                     else -> {
                         if (tab != Tab.Library) BackHandler { tab = Tab.Library }
                         // Only the tab bar is consumed: each tab handles the top edge itself.
                         Scaffold(bottomBar = { BottomBar(tab) { tab = it } }, contentWindowInsets = WindowInsets(0)) { pad ->
                             Box(Modifier.padding(bottom = pad.calculateBottomPadding()).consumeWindowInsets(pad).fillMaxSize()) {
-                                when (tab) {
+                                places.SaveableStateProvider(tab.name) { when (tab) {
                                     Tab.Library -> GalleryScreen(onOpen = { open = it.toString() }, onOpenProject = { projectId = it }, onNewEditor = { rapidSource = null; rapidPreview = true })
+                                    Tab.Photos -> com.matthew.crs.photo.PhotosScreen(onOpen = { open = it.toString() })
                                     Tab.Projects -> com.matthew.crs.project.ProjectsScreen(onOpen = { projectId = it })
                                     Tab.Exports -> com.matthew.crs.project.ExportsScreen()
-                                }
+                                } }
                             }
                         }
                     }
@@ -203,7 +215,7 @@ private fun BottomBar(selected: Tab, onSelect: (Tab) -> Unit) {
         Tab.entries.forEach { t ->
             NavigationBarItem(selected = selected == t, onClick = { onSelect(t) },
                 icon = {
-                    val icon = when (t) { Tab.Library -> Icons.Default.PhotoLibrary; Tab.Projects -> Icons.Default.VideoLibrary; Tab.Exports -> Icons.Default.FileUpload }
+                    val icon = when (t) { Tab.Library -> Icons.Default.Movie; Tab.Photos -> Icons.Default.PhotoCamera; Tab.Projects -> Icons.Default.VideoLibrary; Tab.Exports -> Icons.Default.FileUpload }
                     // Running and queued exports, as a badge.
                     val active = if (t == Tab.Exports) ExportQueue.jobs.count { it.status == "Exporting" || it.status == "Queued" } else 0
                     if (active > 0) BadgedBox(badge = { Badge { Text("$active") } }) { Icon(icon, null) } else Icon(icon, null)

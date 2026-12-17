@@ -15,6 +15,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import com.matthew.crs.PreviewScopes
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -23,11 +32,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.matthew.crs.SettingsClipboard
+import com.matthew.crs.photo.PhotoLibrary
+import com.matthew.crs.photo.PhotoThumbs
+import com.matthew.crs.photo.RawPhoto
+import com.matthew.crs.photo.RawPhotoNames
 import com.matthew.crs.project.*
 import kotlinx.coroutines.*
 
-/** Single-take editor shares the sequence scheduler/audio clock and the export renderer. */
-@Composable fun RapidEditorScreen(onBack: () -> Unit,source: Uri?=null) {
+/** Also edits RAW photos, as one-frame takes without playback. Single-take editor shares the sequence scheduler/audio clock and the export renderer. */
+@Composable fun RapidEditorScreen(onBack: () -> Unit,source: Uri?=null,onEditPhoto: ((Uri) -> Unit)?=null) {
     val context=LocalContext.current
     var project by remember(source) { mutableStateOf<SequenceProject?>(null) }
     var player by remember(source) { mutableStateOf<SequencePlayer?>(null) }
@@ -50,12 +63,20 @@ import kotlinx.coroutines.*
         if(!continuous || !recorded) {undo.add(saved);if(undo.size>80)undo.removeAt(0);recorded=continuous}
         redo.clear(); saved=encoded
     }
-    DisposableEffect(source) { onDispose { player?.close() } }
+    val lastTools by rememberUpdatedState(tools)
+    DisposableEffect(source) { onDispose {
+        val engine=player
+        // The grid then shows the photo as edited (the whole picture is on screen only in its final framing).
+        if(source!=null && project?.assets?.firstOrNull()?.kind==AssetKind.PHOTO && lastTools.section!=RapidSection.Masks && lastTools.section!=RapidSection.Crop)
+            engine?.frame?.let { picture -> Thread { runCatching { PhotoThumbs.update(context,source,picture) } }.start() }
+        else if(source!=null && project?.assets?.firstOrNull()?.kind==AssetKind.PHOTO) Thread { PhotoThumbs.forget(context,source) }.start()
+        engine?.close(); source?.let(RawPhoto::release)
+    } }
     LaunchedEffect(source) {
         if(source==null) return@LaunchedEffect
         try {
             val loaded=withContext(Dispatchers.IO) {
-                val asset=ProjectMedia.importRaw(context,source)
+                val asset=if(RawPhotoNames.isRaw(ProjectMedia.name(context,source))) ProjectMedia.importPhoto(context,source) else ProjectMedia.importRaw(context,source)
                 val stored=RapidGradeStore.load(context,source.toString(),RapidDefaults.schema) ?: RapidDefaults.schema.defaults()
                 val (pw,ph)=framedProjectSize(asset.width,asset.height,stored)
                 SequenceProject(name=asset.name.substringBeforeLast('.'),width=pw,height=ph,
@@ -63,7 +84,7 @@ import kotlinx.coroutines.*
             }
             saved=loaded.clips.first().grade.encoded; project=loaded
             player=SequencePlayer(context,loaded).also { it.seek(0) }
-        } catch(cancelled: CancellationException) { throw cancelled }
+        } catch(cancelled: CancellationException) { RawPhoto.release(source); throw cancelled } // left while it was still being decoded
         catch(failure: Exception) { error=failure.message }
     }
     LaunchedEffect(saved,project?.id) {
@@ -95,6 +116,21 @@ import kotlinx.coroutines.*
     BackHandler(onBack=onBack)
     CompositionLocalProvider(LocalRapidEditGesture provides gesture) {
     val asset=project?.assets?.firstOrNull()
+    val photo=asset?.kind==AssetKind.PHOTO
+    var extracting by remember { mutableStateOf(false) }
+    fun editFrame() {
+        val take=source ?: return; val p=project ?: return; val open=onEditPhoto ?: return
+        player?.pause(); extracting=true
+        val at=player?.index ?: 0L
+        scope.launch {
+            val made=withContext(Dispatchers.IO) { runCatching {
+                val sample=requireNotNull(SequenceSchedule(p).videoAt(p.rate.time(at))) { "No picture at this frame" }
+                PhotoLibrary.fromTake(context,take,p.name,sample.sourceFrame,grade)
+            } }
+            extracting=false
+            made.onSuccess(open).onFailure { android.widget.Toast.makeText(context,"Cannot open this frame as a photo: ${it.message}",android.widget.Toast.LENGTH_LONG).show() }
+        }
+    }
     tools.Sync(grade)
     var reset by remember { mutableStateOf(false) }
     Surface(Modifier.fillMaxSize()) {
@@ -104,38 +140,46 @@ import kotlinx.coroutines.*
                 Text(project?.name ?: "Grade",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
                 IconButton(enabled=undo.isNotEmpty(),onClick={ redo.add(saved); saved=undo.removeAt(undo.lastIndex) }) { Icon(Icons.AutoMirrored.Filled.Undo,"Undo") }
                 IconButton(enabled=redo.isNotEmpty(),onClick={ undo.add(saved); saved=redo.removeAt(redo.lastIndex) }) { Icon(Icons.AutoMirrored.Filled.Redo,"Redo") }
-                IconButton(enabled=project!=null,onClick={ player?.pause(); export=true }) { Icon(Icons.Default.FileUpload,"Export") }
+                if(!photo) IconButton(enabled=project!=null,onClick={ player?.pause(); export=true }) { Icon(Icons.Default.FileUpload,"Export") }
                 var menu by remember { mutableStateOf(false) }
                 val stillScope=rememberCoroutineScope()
                 var stillFrame by remember { mutableStateOf(0L) }
                 var saving by remember { mutableStateOf(false) }
+                var stillOptions by remember { mutableStateOf(StillOptions.load(context)) }
+                var choosing by remember { mutableStateOf(false) }
                 val stillLaunchers=StillFormat.entries.associateWith { format ->
                     androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument(format.mime)) { uri ->
                         val p=project ?: return@rememberLauncherForActivityResult
                         if(uri==null) { player?.let { it.seek(it.index) }; return@rememberLauncherForActivityResult }
                         saving=true
                         stillScope.launch {
-                            val failure=withContext(Dispatchers.IO) { runCatching { FrameStills.save(context,p,stillFrame,format,uri) }.exceptionOrNull() }
+                            val result=withContext(Dispatchers.IO) { runCatching { FrameStills.save(context,p,stillFrame,stillOptions.copy(format=format),uri) }
+                                .onFailure { runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver,uri) } } }
                             saving=false; player?.let { it.seek(it.index) }
-                            android.widget.Toast.makeText(context,failure?.let { "Cannot save the frame: ${it.message}" } ?: "Saved ${format.title.substringBefore(" ·")} frame",android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(context,result.fold({ size -> savedMessage(p,format,size) },{ "Cannot save: ${it.message}" }),android.widget.Toast.LENGTH_LONG).show()
                         }
                     }
                 }
-                if(saving) LinearProgressIndicator(Modifier.width(32.dp))
+                fun saveStill(options: StillOptions) {
+                    stillOptions=options; options.save(context); val format=options.format
+                    val p=project ?: return
+                    // The still renders at full resolution in its own session: free the preview's GPU memory first.
+                    player?.pause(); stillFrame=player?.index ?: 0L; player?.releaseForExport()
+                    stillLaunchers.getValue(format).launch(if(photo) "${p.name}.${format.extension}" else FrameStills.name(p,stillFrame,format))
+                }
+                if(saving || extracting) CircularProgressIndicator(Modifier.padding(horizontal=12.dp).size(20.dp),strokeWidth=2.dp)
+                else if(photo) IconButton({choosing=true},enabled=project!=null) { Icon(Icons.Default.FileUpload,"Export photo") }
+                if(choosing) StillExportSheet(stillOptions,raw=!photo,look=grade.output,onDismiss={choosing=false}) { choosing=false; saveStill(it) }
                 Box {
                     IconButton(onClick={menu=true}) { Icon(Icons.Default.MoreVert,"More") }
                     DropdownMenu(menu,{menu=false}) {
                         DropdownMenuItem({Text("Copy grade")},{ menu=false; SettingsClipboard.copy(context,RapidGradeSnapshot(saved)) })
                         DropdownMenuItem({Text("Paste grade")},{ menu=false; SettingsClipboard.copied?.let { change(it.grade()) } },enabled=SettingsClipboard.copied!=null)
                         DropdownMenuItem({Text("Reset grade")},{ menu=false; reset=true })
-                        HorizontalDivider()
-                        StillFormat.entries.forEach { format ->
-                            DropdownMenuItem({Text("Save frame · ${format.title}")},{
-                                menu=false; val p=project ?: return@DropdownMenuItem
-                                // The still renders at full resolution in its own session: free the preview's GPU memory first.
-                                player?.pause(); stillFrame=player?.index ?: 0L; player?.releaseForExport()
-                                stillLaunchers.getValue(format).launch(FrameStills.name(p,stillFrame,format))
-                            },enabled=project!=null && !saving)
+                        if(!photo) {
+                            HorizontalDivider()
+                            if(onEditPhoto!=null) DropdownMenuItem({Text("Edit frame as photo")},{ menu=false; editFrame() },enabled=project!=null && !extracting)
+                            DropdownMenuItem({Text("Save frame…")},{ menu=false; choosing=true },enabled=project!=null && !saving)
                         }
                     }
                 }
@@ -144,8 +188,10 @@ import kotlinx.coroutines.*
                 val wide=maxWidth>=600.dp
                 val preview: @Composable () -> Unit = {
                     Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
-                        Box(Modifier.weight(1f).fillMaxWidth().background(androidx.compose.ui.graphics.Color.Black),contentAlignment=Alignment.Center) {
-                            if (SurfacePreview.enabled) {
+                        // Pinch or double-tap to look closer; masks and crop need the whole picture.
+                        val zoomable=photo && tools.section!=RapidSection.Masks && tools.section!=RapidSection.Crop
+                        Box(Modifier.weight(1f).fillMaxWidth().background(androidx.compose.ui.graphics.Color.Black).then(if(zoomable) Modifier.photoZoom(source) else Modifier),contentAlignment=Alignment.Center) {
+                            if (SurfacePreview.enabled && asset!=null && !photo) {
                                 val updatedPlayer by rememberUpdatedState(player)
                                 val holderState = remember { mutableStateOf<SurfaceHolder?>(null) }
                                 AndroidView(factory = { ctx -> SurfaceView(ctx).apply {
@@ -178,7 +224,11 @@ import kotlinx.coroutines.*
                         }
                         (error ?: player?.error)?.let { Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp)) }
                         val p=project; val engine=player
-                        if(p!=null && engine!=null) {
+                        if(photo) Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Text("${asset.width} × ${asset.height}",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            if(engine?.busy==true) CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
+                            CompareButton(tools)
+                        } else if(p!=null && engine!=null) {
                             var seek by remember { mutableFloatStateOf(engine.index.toFloat()) }
                             var dragging by remember { mutableStateOf(false) }
                             LaunchedEffect(engine.index) { if(!dragging) seek=engine.index.toFloat() }
@@ -189,7 +239,10 @@ import kotlinx.coroutines.*
                                 IconButton(onClick={ engine.seek(engine.index-1) },enabled=!ExportQueue.running && engine.index>0) { Icon(Icons.Default.SkipPrevious,"Previous frame") }
                                 FilledIconButton(onClick={ if(engine.playing)engine.pause() else engine.play() },enabled=!ExportQueue.running) { Icon(if(engine.playing) Icons.Default.Pause else Icons.Default.PlayArrow,if(engine.playing) "Pause" else "Play") }
                                 IconButton(onClick={ engine.seek(engine.index+1) },enabled=!ExportQueue.running && engine.index<p.frameCount-1) { Icon(Icons.Default.SkipNext,"Next frame") }
-                                Box(Modifier.weight(1f),contentAlignment=Alignment.CenterEnd) { CompareButton(tools) }
+                                Row(Modifier.weight(1f),horizontalArrangement=Arrangement.End) {
+                                    if(onEditPhoto!=null) IconButton(::editFrame,enabled=!ExportQueue.running && !extracting) { Icon(Icons.Default.PhotoCamera,"Edit frame as photo") }
+                                    CompareButton(tools)
+                                }
                             }
                         }
                     }
@@ -212,4 +265,32 @@ import kotlinx.coroutines.*
         dismissButton={TextButton({reset=false}) {Text("Cancel")}})
     }
     if(export)ExportPanel(prepare={requireNotNull(project)},beforeStart={player?.pause()},onDismiss={export=false})
+}
+
+/** "Saved JPEG, 8192 × 6144", and why when a photo had to be made smaller. */
+private fun savedMessage(project: SequenceProject,format: StillFormat,size: Pair<Int,Int>?): String {
+    val title=format.title.substringBefore(" ("); val asset=project.assets.first()
+    if(size==null) return "Saved $title frame"
+    val full=project.clips.first().grade.grade().let { FrameGeometry.of(it,asset.width,asset.height) }
+    val reduced=size.first.toDouble()<full.outputWidth*.99
+    return "Saved $title, ${size.first} × ${size.second}"+if(reduced) ". Full size needs more memory than this phone has free." else ""
+}
+
+/** Pinch, drag and double-tap zoom of the picture; [key] resets it. */
+private fun Modifier.photoZoom(key: Any?): Modifier = composed {
+    var scale by remember(key) { mutableFloatStateOf(1f) }
+    var offset by remember(key) { mutableStateOf(Offset.Zero) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    fun move(zoom: Float,centre: Offset,pan: Offset) {
+        val next=(scale*zoom).coerceIn(1f,8f); val factor=next/scale
+        // The point under the fingers stays under them; the picture never leaves the frame.
+        val middle=Offset(size.width/2f,size.height/2f)
+        val moved=(offset-(centre-middle))*factor+(centre-middle)+pan
+        val limit=Offset(size.width*(next-1)/2,size.height*(next-1)/2)
+        scale=next; offset=Offset(moved.x.coerceIn(-limit.x,limit.x),moved.y.coerceIn(-limit.y,limit.y))
+    }
+    clipToBounds().onSizeChanged { size=it }
+        .pointerInput(key) { detectTransformGestures { centre,pan,zoom,_ -> move(zoom,centre,pan) } }
+        .pointerInput(key) { detectTapGestures(onDoubleTap={ at -> if(scale>1.05f) { scale=1f; offset=Offset.Zero } else move(3f,at,Offset.Zero) }) }
+        .graphicsLayer { scaleX=scale; scaleY=scale; translationX=offset.x; translationY=offset.y }
 }

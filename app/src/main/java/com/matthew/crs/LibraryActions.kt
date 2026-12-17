@@ -34,28 +34,6 @@ fun singleTakeProject(context: Context, uri: Uri, grade: RapidGradeSnapshot): Se
     }).validated()
 }
 
-enum class TakeSort(val title: String) { Newest("Newest first"), Oldest("Oldest first"), Name("Name"), Largest("Largest first"), Longest("Longest first") }
-enum class TakeFilter(val title: String) { All("All takes"), Bayer("Bayer RAW"), Rgb("Binned RGB"), Audio("With audio") }
-
-/** Sort and filter choices for the Library grid. */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-fun SortFilterSheet(sort: TakeSort, filter: TakeFilter, onSort: (TakeSort) -> Unit, onFilter: (TakeFilter) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
-            Text("SORT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                TakeSort.entries.forEach { s -> FilterChip(selected = sort == s, onClick = { onSort(s) }, label = { Text(s.title) }) }
-            }
-            Text("SHOW", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 12.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                TakeFilter.entries.forEach { f -> FilterChip(selected = filter == f, onClick = { onFilter(f) }, label = { Text(f.title) }) }
-            }
-        }
-    }
-}
-
 /** Everything known about one take: file, picture, capture, audio. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,38 +46,38 @@ fun TakeInfoSheet(take: Take, info: ClipInfo?, onDismiss: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             if (info == null) { Text("Reading take…", color = MaterialTheme.colorScheme.onSurfaceVariant); return@Column }
-            Group("PICTURE")
-            Row2("Resolution", "${info.width} × ${info.height}${if (info.rgb) " (binned RGB)" else ""}")
-            if (info.bitDepth > 0) Row2("Bit depth", "${info.bitDepth}-bit${if (info.rgb) "" else " Bayer"}")
-            if (info.codecName.isNotEmpty()) Row2("Codec", "CRAW ${info.codecName}")
-            Row2("Frame rate", "%.3f".format(info.fps).trimEnd('0').trimEnd('.') + " fps")
-            Row2("Duration", "${formatDuration(info.durationSeconds)} · ${info.frames} frames")
-            Group("CAPTURE")
+            SheetGroup("PICTURE")
+            SheetRow("Resolution", "${info.width} × ${info.height}${if (info.rgb) " (binned RGB)" else ""}")
+            if (info.bitDepth > 0) SheetRow("Bit depth", "${info.bitDepth}-bit${if (info.rgb) "" else " Bayer"}")
+            if (info.codecName.isNotEmpty()) SheetRow("Codec", "CRAW ${info.codecName}")
+            SheetRow("Frame rate", "%.3f".format(info.fps).trimEnd('0').trimEnd('.') + " fps")
+            SheetRow("Duration", "${formatDuration(info.durationSeconds)} · ${info.frames} frames")
+            SheetGroup("CAPTURE")
             val camera = listOf(info.make, info.model).filter { it.isNotBlank() && it != "Unknown" }.joinToString(" ")
-            Row2("Camera", camera.ifEmpty { info.camera })
-            if (info.iso > 0) Row2("ISO", "${info.iso}")
-            if (info.exposureSeconds > 0) Row2("Shutter", shutter(info.exposureSeconds))
-            if (info.neutral.size == 3) Row2("As-shot neutral", info.neutral.joinToString { "%.4f".format(it) })
-            Group("AUDIO")
-            Row2("Audio", if (info.hasAudio) "${info.audioRate / 1000.0} kHz · ${info.audioBits}-bit · ${if (info.audioChannels == 1) "mono" else "${info.audioChannels} ch"}" else "None")
-            Group("FILE")
-            Row2("Size", "%.2f GB".format(take.bytes / 1e9))
-            if (info.recovered) Row2("State", "Recovered (recording was interrupted)")
+            SheetRow("Camera", camera.ifEmpty { info.camera })
+            if (info.iso > 0) SheetRow("ISO", "${info.iso}")
+            if (info.exposureSeconds > 0) SheetRow("Shutter", shutter(info.exposureSeconds))
+            if (info.neutral.size == 3) SheetRow("As-shot neutral", info.neutral.joinToString { "%.4f".format(it) })
+            SheetGroup("AUDIO")
+            SheetRow("Audio", if (info.hasAudio) "${info.audioRate / 1000.0} kHz · ${info.audioBits}-bit · ${if (info.audioChannels == 1) "mono" else "${info.audioChannels} ch"}" else "None")
+            SheetGroup("FILE")
+            SheetRow("Size", "%.2f GB".format(take.bytes / 1e9))
+            if (info.recovered) SheetRow("State", "Recovered (recording was interrupted)")
         }
     }
 }
 
-private fun shutter(seconds: Double): String =
+internal fun shutter(seconds: Double): String =
     if (seconds >= 0.5) "%.1f s".format(seconds) else "1/%d s".format(Math.round(1 / seconds))
 
 @Composable
-private fun Group(title: String) {
+internal fun SheetGroup(title: String) {
     Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(top = 14.dp, bottom = 4.dp))
 }
 
 @Composable
-private fun Row2(label: String, value: String) {
+internal fun SheetRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(120.dp))
         Text(value, fontSize = 13.sp, fontFamily = if (value.firstOrNull()?.isDigit() == true) FontFamily.Monospace else null)
@@ -110,25 +88,27 @@ private fun Row2(label: String, value: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TakeActionsSheet(take: Take, onDismiss: () -> Unit, onEdit: () -> Unit, onInfo: () -> Unit, onExport: () -> Unit,
-    onExportDng: () -> Unit, onCompact: () -> Unit, onAddToProject: () -> Unit, onDelete: () -> Unit, onPaste: (() -> Unit)? = null) {
+    onExportDng: () -> Unit, onCompact: () -> Unit, onAddToProject: () -> Unit, onDelete: () -> Unit, onSelect: () -> Unit, onPaste: (() -> Unit)? = null) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Text(take.name.removeSuffix(".craw"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            Action(Icons.Default.Tune, "Edit", onEdit)
-            if (onPaste != null) Action(Icons.Default.ContentPaste, "Paste settings", onPaste)
-            Action(Icons.Default.VideoLibrary, "Add to project", onAddToProject)
-            Action(Icons.Default.FileUpload, "Export video", onExport)
-            Action(Icons.Default.Folder, "Export CinemaDNG", onExportDng)
-            Action(Icons.Default.Archive, "Convert to CRAW Dense", onCompact)
-            Action(Icons.Default.Info, "Info", onInfo)
+            MarkEditor(listOf(take.uri.toString()))
+            SheetAction(Icons.Default.Tune, "Edit", onEdit)
+            SheetAction(Icons.Default.CheckCircle, "Select", onSelect)
+            if (onPaste != null) SheetAction(Icons.Default.ContentPaste, "Paste settings", onPaste)
+            SheetAction(Icons.Default.VideoLibrary, "Add to project", onAddToProject)
+            SheetAction(Icons.Default.FileUpload, "Export video", onExport)
+            SheetAction(Icons.Default.Folder, "Export CinemaDNG", onExportDng)
+            SheetAction(Icons.Default.Archive, "Convert to CRAW Dense", onCompact)
+            SheetAction(Icons.Default.Info, "Info", onInfo)
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
-            Action(Icons.Default.DeleteOutline, "Delete take", onDelete, danger = true)
+            SheetAction(Icons.Default.DeleteOutline, "Delete take", onDelete, danger = true)
         }
     }
 }
 
 @Composable
-private fun Action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, danger: Boolean = false) {
+internal fun SheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, danger: Boolean = false) {
     val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically) {

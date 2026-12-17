@@ -9,7 +9,8 @@ Your original sensor data is never touched. Every edit is a grade on top of it, 
 - **A real RAW developer, not a filter app.** Curves, colour wheels, HSL, LUTs (including V-Log, S-Log3 and LogC3), masks, noise reduction, grain and halation, with AgX and ACES 2.0 looks.
 - **Frame it like cinema.** 2.39:1, 1.85:1, 16:9 and 9:16 for vertical video, with straighten, turns and flips. The export takes the frame's shape.
 - **HDR that survives.** HLG export in HEVC Main10 keeps RAW highlights for HDR screens and still plays correctly on SDR ones.
-- **Stills from motion.** Save any frame as a JPEG, a 16-bit TIFF, or the original RAW frame as a DNG.
+- **Stills from motion.** Open any burst or video frame as a RAW photo and grade it on its own, or save it as a JPEG, a 16-bit TIFF or the original DNG.
+- **A RAW photo editor for other cameras too.** Import DNG, CR3, NEF, ARW, RAF and more, including Quad Bayer phone sensors, and edit them with the same engine.
 - **Fast where it counts.** Playback presents straight from the GPU, and the engine starts in about 0.2 s after the first launch.
 
 [**Download the latest release →**](https://github.com/matthew777777/CinematicRAWStudio-Android/releases)
@@ -24,7 +25,7 @@ Your original sensor data is never touched. Every edit is a grade on top of it, 
 
 ### Grade the image
 - Exposure, contrast, brightness, highlights/shadows, whites/blacks.
-- As-shot white balance with temperature/tint adjustments, saturation, vibrance and hue.
+- White balance in kelvin with tint, starting from the camera's as-shot values, saturation, vibrance and hue.
 - HSL mixer, four colour wheels, colour calibration and monochrome controls.
 - Point and parametric curves, including the original curve scaling/math.
 - Sharpening, clarity/dehaze/structure, GPU luma/chroma noise reduction and chromatic aberration adjustments.
@@ -33,11 +34,24 @@ Your original sensor data is never touched. Every edit is a grade on top of it, 
 - Masks placed on the picture: gradient, radial, rectangle, pen, brush, colour, brightness and whole frame, combined by adding, subtracting or intersecting. Each mask has its own light, curves, colour, detail and effect settings.
 - RapidRAW, Filament AgX and ACES 2.0 output transforms.
 
-The **Video scopes** menu shows an RGB histogram and luma waveform. These scopes describe the displayed, graded image; they are not raw sensor histograms. Double-tap a grading slider or its numeric readout to reset it.
+The **Video scopes** menu shows an RGB histogram and luma waveform. These scopes describe the displayed, graded image; they are not raw sensor histograms. Double-tap a grading slider, its name or its number to reset it.
 
 AI inference/models, generated patches, depth/normal-map effects, negative-film conversion and lens/perspective geometry are not included.
 
 The **Crop** tab frames a take with RapidRAW's own geometry keys: shapes (original, 16:9, 2.39:1, 1.85:1, 4:3, 1:1, 4:5, 9:16), size, straighten (±45°, always cropped clear of black corners), quarter turns and flips. Framing is applied after grading, so masks, vignette and scopes use the whole frame. A single take exports at its frame's shape (a 9:16 crop makes a 9:16 file); in a sequence, framed clips are letterboxed into the canvas. Imported grades with active unsupported tools fail explicitly rather than render an incomplete grade.
+
+### Organise takes and photos
+- Both galleries have RapidRAW-style **View options**: sort by date, name, size or rating (takes also by length) in either direction, three thumbnail sizes, whole or cropped pictures, and details on or off.
+- Rate with stars, pick or reject, and add a colour label from the long-press menu. Filter by rating, flag, label, edit status and file type.
+- Select several items to mark them, paste settings, reset edits or delete them together. Ratings, flags and labels are kept in the app and are not written to the files.
+
+### Edit RAW photos
+- The **Photos** tab holds photos from a folder you choose, single imports, and frames taken out of takes.
+- In a take, the camera button beside the picture (or menu → **Edit frame as photo**) makes a DNG photo of the current frame and opens it with the take's grade. The take is not changed. The photo is stored in the app; use its **Save DNG** action to keep a copy elsewhere, because uninstalling the app deletes it.
+- Files are read with [rawler](https://github.com/dnglab/dnglab), the decoder RapidRAW uses. Checked with sample files from Apple, Canon (CR2, sRAW, CR3), Fujifilm (Bayer and X-Trans), Hasselblad, Leica (colour and monochrome), Nikon, Olympus, Panasonic, Pentax, Phase One, Samsung and Sony. Cameras rawler does not know are refused with a message; see its [camera list](https://github.com/dnglab/dnglab/blob/main/SUPPORTED_CAMERAS.md).
+- **Quad Bayer** (4×4 colour filter) DNGs are demosaiced directly at full resolution, without first being rearranged to Bayer.
+- Every grading tool, mask and crop of the take editor works on photos. Pinch or double-tap to zoom. The editor works on a preview up to 1600 pixels long; export develops the file again at full size.
+- Export as JPEG, JPEG XL or 16-bit TIFF (see [Export](#export)). If the phone does not have the memory for a very large photo, it is saved as large as fits and the app tells you the size. A full-size 50 MP export needs about 2.8 GB of available memory.
 
 ### Edit a sequence
 - Create and reopen saved projects.
@@ -52,7 +66,10 @@ Video follows the mixed audio's output clock. Preview uses a labelled half-size 
 | Export | What it contains |
 |---|---|
 | MP4 video | The edited grade and timeline, with optional mixed AAC audio. Hardware-supported H.264 or HEVC; HEVC Main10 is available where the device supports it, plain (Rec.709) or as **HDR HLG** (BT.2100: BT.2020 primaries, 1000 cd/m² peak, SDR white at 203 cd/m²), which keeps RAW highlights above white and still plays on SDR screens. AgX and ACES looks are tone mapped for SDR, so with them HLG files stay at SDR brightness. |
-| Still frame | Editor menu → Save frame: the graded, framed frame as JPEG or uncompressed 16-bit TIFF at full resolution, or the original RAW frame as DNG. |
+| Photo or still frame | The graded, framed picture at full resolution with its capture information (EXIF in JPEG and JPEG XL). For a frame of a take: editor menu → Save frame, which can also save the original RAW frame as DNG. |
+| ↳ JPEG | RawLens's settings: quality 1–100, 4:2:2, 4:4:4 or 4:2:0 chroma, sRGB or Display P3, and Ultra HDR with a colour gain map. |
+| ↳ JPEG XL | RawLens's settings: SDR or HDR PQ (BT.2100), 8, 10, 12 or 16 bit, 16-bit or 32-bit float, quality 4–100 (100 is lossless for integer formats), effort 1–9, decoding speed 0–4, sRGB or Display P3. |
+| ↳ TIFF | Uncompressed 16-bit sRGB. |
 | Original CinemaDNG + WAV | Original recorded RAW frames, capture metadata/calibration and source audio. Creative grades and timeline trims are not baked into this conversion. |
 | CRAW Dense | A lossless conversion of the source take to codec 5 in its original directory. It preserves source samples, metadata, audio and motion data, verifies the new file completely, and only then offers to keep or delete the original. No original is removed automatically. See [the conversion workflow](docs/compact-conversion.md). |
 
@@ -90,7 +107,7 @@ Set `sdk.dir` in `local.properties`, then build:
 ./gradlew :app:assembleRelease        # release (R8, resource shrinking, -O3 native)
 ```
 
-The native build compiles the CRAW libraries and the Rust RapidRAW host. On a laptop it can saturate every core; to keep the machine usable:
+The native build compiles the CRAW libraries and the Rust RapidRAW host. The first build downloads the pinned sources of libjpeg-turbo and libjxl; for an offline libjxl set the CMake option `CRS_LIBJXL_SOURCE`. On a laptop it can saturate every core; to keep the machine usable:
 
 ```sh
 nice -n 19 ./gradlew --max-workers=2 :app:assembleRelease
@@ -167,8 +184,12 @@ The format definition and cross-platform tools are maintained in the [Cinematic 
 | Component | Use | License |
 |---|---|---|
 | RapidRAW reference/core/shaders | Parameter preparation and Vulkan grading | AGPL-3.0 |
+| rawler (dnglab) | Reading camera RAW photos | LGPL-2.1 |
 | DualGreen reference (RawLens) | Bayer demosaic | GPL-3.0-or-later |
 | CRAW encoder/decoder and Clip helper | Source decoding, metadata, audio and original DNG | Apache-2.0 |
+| libjpeg-turbo | JPEG export; based in part on the work of the Independent JPEG Group | IJG, BSD-3-Clause, zlib |
+| libjxl (Highway, Brotli, skcms) | JPEG XL export | BSD-3-Clause, MIT |
+| RawLens | Parallel JPEG encoder, Ultra HDR container | GPL-3.0-or-later |
 | OpenColorIO ACES 2.0 | Retained output-transform reference | BSD-3-Clause |
 | Google Filament AgX | Retained output transform | Apache-2.0 |
 

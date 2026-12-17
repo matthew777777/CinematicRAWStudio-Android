@@ -22,6 +22,12 @@ object StillImage {
         }
     }
 
+    /** Size of the framed picture cut from a graded frame [width] pixels wide. */
+    fun framedSize(width: Int, geometry: FrameGeometry): Pair<Int, Int> {
+        val scale = width.toDouble() / geometry.sourceWidth
+        return (geometry.outputWidth * scale).roundToInt().coerceAtLeast(1) to (geometry.outputHeight * scale).roundToInt().coerceAtLeast(1)
+    }
+
     /**
      * Frames a graded RGBA half-float frame ([width] x [height], display-encoded,
      * 1.0 = white) with [geometry] into 16-bit RGB samples (0..65535) at the
@@ -29,9 +35,7 @@ object StillImage {
      */
     fun frame16(halves: ShortArray, width: Int, height: Int, geometry: FrameGeometry): Triple<Int, Int, ShortArray> {
         require(halves.size >= width * height * 4)
-        val scale = width.toDouble() / geometry.sourceWidth
-        val ow = (geometry.outputWidth * scale).roundToInt().coerceAtLeast(1)
-        val oh = (geometry.outputHeight * scale).roundToInt().coerceAtLeast(1)
+        val (ow, oh) = framedSize(width, geometry)
         val m = geometry.toSource()
         val out = ShortArray(ow * oh * 3)
         fun at(x: Int, y: Int, c: Int) = half(halves[(y * width + x) * 4 + c]).let { if (it.isNaN()) 0f else it.coerceIn(0f, 1f) }
@@ -58,7 +62,18 @@ object StillImage {
      * sRGB-encoded samples (display-referred, as graded).
      */
     fun writeTiff16(output: OutputStream, width: Int, height: Int, rgb: ShortArray, description: String = "") {
-        require(width > 0 && height > 0 && rgb.size >= width * height * 3)
+        require(rgb.size >= width * height * 3)
+        output.write(tiffHeader(width, height, description))
+        val row = ByteBuffer.allocate(width * 6).order(ByteOrder.LITTLE_ENDIAN)
+        for (y in 0 until height) {
+            row.clear(); for (i in 0 until width * 3) row.putShort(rgb[y * width * 3 + i])
+            output.write(row.array())
+        }
+    }
+
+    /** Everything before the pixels of [writeTiff16]. */
+    fun tiffHeader(width: Int, height: Int, description: String = ""): ByteArray {
+        require(width > 0 && height > 0)
         val text = (description.ifEmpty { "Cinematic RAW Studio still" } + "\u0000").toByteArray(Charsets.US_ASCII)
         val software = "Cinematic RAW Studio\u0000".toByteArray(Charsets.US_ASCII)
         val pixelBytes = width.toLong() * height * 6
@@ -91,12 +106,7 @@ object StillImage {
         head.putShort(16).putShort(16).putShort(16)
         head.putInt(72).putInt(1).putInt(72).putInt(1)
         head.put(text).put(software)
-        output.write(head.array())
-        val row = ByteBuffer.allocate(width * 6).order(ByteOrder.LITTLE_ENDIAN)
-        for (y in 0 until height) {
-            row.clear(); for (i in 0 until width * 3) row.putShort(rgb[y * width * 3 + i])
-            output.write(row.array())
-        }
+        return head.array()
     }
 
     fun tiff16(width: Int, height: Int, rgb: ShortArray): ByteArray = ByteArrayOutputStream().also { writeTiff16(it, width, height, rgb) }.toByteArray()

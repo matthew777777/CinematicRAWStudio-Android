@@ -54,7 +54,8 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
     var playing by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
     var busy by mutableStateOf(false); private set
-    var asShotKelvin by mutableStateOf<Double?>(null); private set
+    /** The camera's white balance of the frame on screen. */
+    var asShot by mutableStateOf<com.matthew.crs.rapidraw.WhiteBalance?>(null); private set
 
     private var view = ProjectFrameRenderer.View()
     /** Mask tint and the before/after comparison; redraws only when something changed. */
@@ -96,7 +97,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
             if (generation.get() != token || closed) return@schedulePreview
             try {
                 val rendered = renderer.render(project, target, shown)
-                if (generation.get() == token) { frame = rendered; asShotKelvin = renderer.asShotKelvin }
+                if (generation.get() == token) { frame = rendered; asShot = renderer.asShot }
             } catch (failure: Exception) { if (generation.get() == token) error = failure.message ?: "Preview failed" }
             finally { if (generation.get() == token) busy = false }
         }
@@ -127,7 +128,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                         if (com.matthew.crs.rapidraw.SurfacePreview.enabled && renderer.renderSurface(project, due, shown)) {
                             if (generation.get() != token) break
                             surfaceActive = true; index = due; last = due; busy = false
-                            asShotKelvin = renderer.asShotKelvin
+                            asShot = renderer.asShot
                             // Periodically also render a Bitmap so scopes (which
                             // read pixels) track the surface playback at ~2 Hz.
                             // It is not displayed while the surface is presenting.
@@ -140,7 +141,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                             val rendered = renderer.render(project, due, shown, cacheable = false)
                             if (generation.get() != token) break
                             frame = rendered; index = due; last = due; busy = false
-                            asShotKelvin = renderer.asShotKelvin
+                            asShot = renderer.asShot
                         }
                     } else Thread.sleep(2)
                 }

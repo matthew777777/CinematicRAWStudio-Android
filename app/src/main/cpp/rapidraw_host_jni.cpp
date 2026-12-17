@@ -12,6 +12,12 @@
 #include <android/hardware_buffer_jni.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <algorithm>
+#include <cerrno>
+#include <memory>
+#include <new>
+#include <cmath>
+#include <unistd.h>
 
 extern "C" size_t crs_rapidraw_parameter_size();
 extern "C" int32_t crs_rapidraw_set_output(uint8_t*, size_t, uint32_t);
@@ -30,6 +36,13 @@ extern "C" void crs_rapidraw_detach_surface(void*);
 extern "C" void crs_rapidraw_set_surface_size(void*,uint32_t,uint32_t);
 extern "C" int32_t crs_rapidraw_render_surface(const void*,const uint8_t*,size_t,const float*);
 extern "C" int32_t crs_rapidraw_render16(const void*,const uint8_t*,size_t,uint16_t*,size_t);
+
+extern "C" void* crs_photo_open(int32_t);
+extern "C" void crs_photo_free(void*);
+extern "C" intptr_t crs_photo_info(const void*,uint8_t*,size_t);
+extern "C" int32_t crs_photo_size(const void*,uint32_t,uint32_t*);
+extern "C" int32_t crs_photo_upload(const void*,void*);
+extern "C" int32_t crs_photo_preview(int32_t,uint32_t,uint64_t*);
 
 static void renderError(JNIEnv* env) {
     std::vector<uint8_t> bytes(4096);
@@ -148,7 +161,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_matthew_crs_rapidraw_RapidHost_nativePrepare(JNIEnv* env, jclass, jbyteArray json,
     jdouble temperature, jdouble tint, jboolean raw, jboolean scene,
     jfloat dngBaseline, jfloat preservation, jboolean baselineEnabled, jfloat baseline,
-    jboolean compensate, jint tonemapper, jint outputMode, jboolean hdr) {
+    jboolean compensate, jint tonemapper, jint outputMode, jint target) {
     if (!json) return nullptr;
     const auto length = env->GetArrayLength(json);
     std::vector<uint8_t> text(static_cast<size_t>(length));
@@ -157,7 +170,7 @@ Java_com_matthew_crs_rapidraw_RapidHost_nativePrepare(JNIEnv* env, jclass, jbyte
     std::vector<uint8_t> buffer(crs_rapidraw_parameter_size());
     const auto result = crs_rapidraw_prepare(text.data(), length,
         temperature, tint, raw, scene, dngBaseline, preservation,
-        baselineEnabled, baseline, compensate, tonemapper, hdr ? 1u : 0u, buffer.data(), buffer.size());
+        baselineEnabled, baseline, compensate, tonemapper, static_cast<uint32_t>(target), buffer.data(), buffer.size());
     if (result < 0 || crs_rapidraw_set_output(buffer.data(), buffer.size(), static_cast<uint32_t>(outputMode)) != 0) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "RapidRAW parameter preparation failed");
         return nullptr;
@@ -241,4 +254,101 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRender16(JNIEnv* env,jcl
     std::vector<uint16_t> words(static_cast<size_t>(env->GetArrayLength(output)));
     if(crs_rapidraw_render16(reinterpret_cast<void*>(handle),bytes,static_cast<size_t>(capacity),words.data(),words.size())!=0){renderError(env);return;}
     env->SetShortArrayRegion(output,0,static_cast<jsize>(words.size()),reinterpret_cast<const jshort*>(words.data()));
+}
+
+// RAW photos (com.matthew.crs.photo.RawPhoto).
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_matthew_crs_photo_RawPhoto_nativeOpen(JNIEnv* env,jclass,jint fd) {
+    auto* photo=crs_photo_open(fd);
+    if(!photo) renderError(env);
+    return reinterpret_cast<jlong>(photo);
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_crs_photo_RawPhoto_nativeClose(JNIEnv*,jclass,jlong photo) { crs_photo_free(reinterpret_cast<void*>(photo)); }
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_matthew_crs_photo_RawPhoto_nativeInfo(JNIEnv* env,jclass,jlong photo) {
+    std::vector<uint8_t> text(16384);
+    const auto length=crs_photo_info(reinterpret_cast<void*>(photo),text.data(),text.size());
+    if(length<0){renderError(env);return nullptr;}
+    auto result=env->NewByteArray(static_cast<jsize>(length));
+    if(result) env->SetByteArrayRegion(result,0,static_cast<jsize>(length),reinterpret_cast<const jbyte*>(text.data()));
+    return result;
+}
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_matthew_crs_photo_RawPhoto_nativeSize(JNIEnv* env,jclass,jlong photo,jint maxEdge) {
+    uint32_t size[2]{};
+    if(maxEdge<0||crs_photo_size(reinterpret_cast<void*>(photo),static_cast<uint32_t>(maxEdge),size)!=0){renderError(env);return nullptr;}
+    const jint values[2]{static_cast<jint>(size[0]),static_cast<jint>(size[1])};
+    auto result=env->NewIntArray(2);if(result)env->SetIntArrayRegion(result,0,2,values);return result;
+}
+// Offset, width, height and EXIF orientation of the camera's JPEG; null when the file has none.
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_matthew_crs_photo_RawPhoto_nativePreview(JNIEnv* env,jclass,jint fd,jint minEdge) {
+    uint64_t found[4]{};
+    const int code=crs_photo_preview(fd,static_cast<uint32_t>(std::max(minEdge,0)),found);
+    if(code<0){renderError(env);return nullptr;}
+    if(code>0) return nullptr;
+    jlong values[4];for(int i=0;i<4;++i) values[i]=static_cast<jlong>(found[i]);
+    auto result=env->NewLongArray(4);if(result)env->SetLongArrayRegion(result,0,4,values);return result;
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeUploadPhoto(JNIEnv* env,jclass,jlong handle,jlong photo) {
+    if(crs_photo_upload(reinterpret_cast<void*>(photo),reinterpret_cast<void*>(handle))!=0) renderError(env);
+}
+
+static float halfToFloat(uint16_t h) {
+    const int exponent=(h>>10)&31;const float mantissa=float(h&1023);
+    if(exponent==31) return mantissa!=0.f||(h&0x8000)?0.f:1.f;
+    const float value=exponent==0?mantissa*0x1p-24f:std::ldexp(1.f+mantissa*0x1p-10f,exponent-15);
+    return (h&0x8000)?0.f:std::min(value,1.f);
+}
+static bool writeAll(int fd,const void* data,size_t size) {
+    auto* at=static_cast<const uint8_t*>(data);
+    while(size>0) {
+        const ssize_t n=write(fd,at,size);
+        if(n<0&&errno==EINTR) continue;
+        if(n<=0) return false;
+        at+=n;size-=size_t(n);
+    }
+    return true;
+}
+// StillImage.frame16 and the TIFF's pixels, without a copy on the Java heap: photos reach 50 MP.
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeWriteTiff16(JNIEnv* env,jclass,jlong handle,jobject parameters,
+        jint width,jint height,jfloatArray toSource,jint outWidth,jint outHeight,jbyteArray header,jint fd) {
+    auto* bytes=static_cast<uint8_t*>(env->GetDirectBufferAddress(parameters));
+    const auto capacity=env->GetDirectBufferCapacity(parameters);
+    if(!bytes||capacity<0||width<1||height<1||outWidth<1||outHeight<1||env->GetArrayLength(toSource)!=6){
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),"Invalid TIFF render buffers");return;}
+    float m[6];env->GetFloatArrayRegion(toSource,0,6,m);
+    std::vector<uint8_t> head(size_t(env->GetArrayLength(header)));
+    env->GetByteArrayRegion(header,0,static_cast<jsize>(head.size()),reinterpret_cast<jbyte*>(head.data()));
+    const size_t count=size_t(width)*height*4;
+    std::unique_ptr<uint16_t[]> source(new(std::nothrow) uint16_t[count]);
+    if(!source){env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),"Not enough memory for this picture size");return;}
+    if(crs_rapidraw_render16(reinterpret_cast<void*>(handle),bytes,size_t(capacity),source.get(),count)!=0){renderError(env);return;}
+    std::vector<float> table(65536);
+    for(size_t i=0;i<table.size();++i) table[i]=halfToFloat(uint16_t(i));
+    std::vector<uint16_t> rows(size_t(outWidth)*3*64);
+    bool written=writeAll(fd,head.data(),head.size());
+    for(int top=0;written&&top<outHeight;top+=64) {
+        const int lines=std::min(64,outHeight-top);
+        for(int line=0;line<lines;++line) for(int x=0;x<outWidth;++x) {
+            const float u=(x+.5f)/outWidth,v=(top+line+.5f)/outHeight;
+            const float s=m[0]*u+m[1]*v+m[2],t=m[3]*u+m[4]*v+m[5];
+            uint16_t* out=rows.data()+(size_t(line)*outWidth+x)*3;
+            if(s<0.f||s>1.f||t<0.f||t>1.f){out[0]=out[1]=out[2]=0;continue;}
+            const float px=std::clamp(s*width-.5f,0.f,width-1.f),py=std::clamp(t*height-.5f,0.f,height-1.f);
+            const int x0=int(px),y0=int(py),x1=std::min(x0+1,width-1),y1=std::min(y0+1,height-1);
+            const float fx=px-x0,fy=py-y0;
+            const uint16_t *a=&source[(size_t(y0)*width+x0)*4],*b=&source[(size_t(y0)*width+x1)*4],
+                *c=&source[(size_t(y1)*width+x0)*4],*d=&source[(size_t(y1)*width+x1)*4];
+            for(int k=0;k<3;++k) {
+                const float above=table[a[k]]*(1-fx)+table[b[k]]*fx,below=table[c[k]]*(1-fx)+table[d[k]]*fx;
+                out[k]=uint16_t((above*(1-fy)+below*fy)*65535.f+.5f);
+            }
+        }
+        written=writeAll(fd,rows.data(),size_t(outWidth)*lines*6);
+    }
+    if(!written) env->ThrowNew(env->FindClass("java/io/IOException"),"Cannot write the picture. Is the storage full?");
 }

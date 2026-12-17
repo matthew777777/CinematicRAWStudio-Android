@@ -28,6 +28,10 @@ class ProjectInstrumentation : Instrumentation() {
     private var main10HighRes = false
     private var gpuParity = false
     private var hdrStills = false
+    private var photos = false
+    private var photoGallery = false
+    private var photoExport = false
+    private var photoLeak = false
     private var colorCheck = false
     private var colorSource: String? = null
     override fun onCreate(arguments: Bundle?) {
@@ -44,16 +48,153 @@ class ProjectInstrumentation : Instrumentation() {
         main10HighRes = arguments?.getString("main10hires") == "true"
         gpuParity = arguments?.getString("gpuparity") == "true"
         hdrStills = arguments?.getString("hdr") == "true"
+        photos = arguments?.getString("photos") == "true"
+        photoExport = arguments?.getString("photoexport") == "true"
+        photoLeak = arguments?.getString("photoleak") == "true"
+        photoGallery = arguments?.getString("photogallery") == "true"
         super.onCreate(arguments); start()
+    }
+    /** A full screen of new photos, left while loading, with one opened at once: the sequence that once used up the phone's memory. */
+    private suspend fun verifyPhotoGallery() = coroutineScope {
+        val context = targetContext
+        val files = File(context.getExternalFilesDir(null), "phototest").listFiles().orEmpty().filter { com.matthew.crs.photo.RawPhotoNames.isRaw(it.name) }
+        check(files.isNotEmpty()) { "Push RAW files to the app's external files/phototest first" }
+        // The fragment makes every request a photo of its own to the cache.
+        val tiles = List(35) { Uri.fromFile(files[it % files.size]).buildUpon().fragment("tile$it").build() }
+        val loaded = java.util.concurrent.atomic.AtomicInteger(); val failed = java.util.concurrent.atomic.AtomicInteger()
+        val start = System.nanoTime()
+        fun ms() = (System.nanoTime() - start) / 1_000_000
+        val grid = launch(Dispatchers.Main) { tiles.forEach { uri -> launch {
+            if (com.matthew.crs.photo.PhotoThumbs.load(context, uri) == null) failed.incrementAndGet() else loaded.incrementAndGet()
+        } } }
+        while (loaded.get() + failed.get() < 10 && ms() < 120_000) delay(50)
+        report("10 thumbnails after ${ms()} ms")
+        grid.cancelAndJoin()
+        val left = loaded.get()
+        val file = files.maxBy { it.length() }
+        val asset = withContext(Dispatchers.IO) { ProjectMedia.importPhoto(context, Uri.fromFile(file)) }
+        val (w, h) = framedProjectSize(asset.width, asset.height, RapidDefaults.schema.defaults())
+        val project = SequenceProject(width = w, height = h, rate = FrameRate(1)).append(asset)
+        withContext(Dispatchers.IO) { ProjectFrameRenderer(context, proxy = true).use { r ->
+            r.still8(project, 0).let { picture ->
+                val small = Bitmap.createScaledBitmap(picture, 400, 400 * picture.height / picture.width, true)
+                val jpeg = java.io.ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+                report("PICTURE " + android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP))
+                picture.recycle()
+            }
+        } }
+        report("opened ${file.name} at ${ms()} ms, after $left thumbnails (${failed.get()} failed)")
+        check(loaded.get() == left) { "Thumbnails kept loading behind the editor" }
+        check(failed.get() == 0) { "${failed.get()} thumbnails failed" }
+        // Back in the gallery, everything arrives.
+        coroutineScope { tiles.forEach { uri -> launch { check(com.matthew.crs.photo.PhotoThumbs.load(context, uri) != null) { "No thumbnail for $uri" } } } }
+        report("all ${tiles.size} thumbnails at ${ms()} ms")
+        tiles.forEach { com.matthew.crs.photo.PhotoThumbs.forget(context, it) }
+    }
+    private fun testPhotos() = File(targetContext.getExternalFilesDir(null), "phototest").listFiles().orEmpty().filter { com.matthew.crs.photo.RawPhotoNames.isRaw(it.name) }.sortedBy { it.length() }
+        .also { check(it.isNotEmpty()) { "Push RAW files to the app's external files/phototest first" } }
+    private fun photoProject(file: File, grade: RapidRawGrade): SequenceProject {
+        val asset = ProjectMedia.importPhoto(targetContext, Uri.fromFile(file)); val (w, h) = framedProjectSize(asset.width, asset.height, grade)
+        return SequenceProject(width = w, height = h, rate = FrameRate(1)).append(asset, grade = RapidGradeSnapshot(grade.encode()))
+    }
+    /** Every encoder setting on one photo, left in files/photoout for a look on a computer. */
+    private fun verifyPhotoExport() {
+        val context = targetContext; val file = testPhotos().first()
+        val out = File(context.getExternalFilesDir(null), "photoout").apply { deleteRecursively(); mkdirs(); setReadable(true, false); setExecutable(true, false) }
+        val project = photoProject(file, RapidDefaults.schema.defaults(RapidOutput.Upstream).withValue("exposure", 1.0))
+        fun blocks(b: Bitmap): List<Int> = Bitmap.createScaledBitmap(b.copy(Bitmap.Config.ARGB_8888, false), 16, 12, true).let { s ->
+            (0 until 192).flatMap { i -> val c = s.getPixel(i % 16, i / 16); listOf(android.graphics.Color.red(c), android.graphics.Color.green(c), android.graphics.Color.blue(c)) } }
+        val expected = ProjectFrameRenderer(context, proxy = true).use { blocks(it.still8(project, 0)) }
+        check(expected.max() - expected.min() > 60) { "The test photo is blank" }
+        val jpeg = StillFormat.JPEG; val jxl = StillFormat.JXL
+        val cases = linkedMapOf(
+            "q100-422" to StillOptions(jpeg), "q80-420" to StillOptions(jpeg, JpegOptions(80, ChromaSubsampling.Yuv420)),
+            "q95-444-p3" to StillOptions(jpeg, JpegOptions(95, ChromaSubsampling.Yuv444, true)),
+            "ultrahdr" to StillOptions(jpeg, JpegOptions(95, ultraHdr = true)), "ultrahdr-p3" to StillOptions(jpeg, JpegOptions(95, displayP3 = true, ultraHdr = true)),
+            "tiff" to StillOptions(StillFormat.TIFF16), "q90-8bit" to StillOptions(jxl, jxl = JxlOptions(depth = JxlDepth.Bit8, quality = 90)), "q90-10bit-p3" to StillOptions(jxl, jxl = JxlOptions(depth = JxlDepth.Bit10, quality = 90, displayP3 = true)),
+            "lossless-12bit-e3" to StillOptions(jxl, jxl = JxlOptions(depth = JxlDepth.Bit12, effort = 3)), "lossless-16bit" to StillOptions(jxl),
+            "half-q95" to StillOptions(jxl, jxl = JxlOptions(halfFloat = true, quality = 95)), "float-q95" to StillOptions(jxl, jxl = JxlOptions(depth = JxlDepth.Float32, quality = 95)),
+            "pq-10bit-q90" to StillOptions(jxl, jxl = JxlOptions(pq = true, depth = JxlDepth.Bit10, quality = 90)), "pq-16bit-speed4" to StillOptions(jxl, jxl = JxlOptions(pq = true, quality = 90, decodingSpeed = 4)))
+        for ((name, options) in cases) {
+            val target = File(out, "$name.${options.format.extension}"); val start = System.nanoTime()
+            val (w, h) = FrameStills.save(context, project, 0, options, Uri.fromFile(target))!!
+            target.setReadable(true, false)
+            report("$name: $w x $h, ${target.length() / 1000} KB, ${(System.nanoTime() - start) / 1_000_000} ms")
+            if (options.format == jpeg) {
+                val picture = android.graphics.BitmapFactory.decodeFile(target.path); check(picture.width == w && picture.height == h)
+                val off = blocks(android.graphics.BitmapFactory.decodeFile(target.path, android.graphics.BitmapFactory.Options().apply { inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB); inSampleSize = 4 }))
+                    .zip(expected) { a, b -> kotlin.math.abs(a - b) }.average()
+                check(off < 4) { "$name differs from the preview by $off" }
+                if (android.os.Build.VERSION.SDK_INT >= 34) check(picture.hasGainmap() == options.jpeg.ultraHdr) { "$name: gain map ${picture.hasGainmap()}" }
+                check((picture.colorSpace == android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3)) == options.jpeg.displayP3) { "$name: ${picture.colorSpace}" }
+                android.media.ExifInterface(target.path).let { check(it.getAttribute("ISOSpeedRatings") != null && it.getAttribute("Model") != null) { "$name: EXIF missing" } }
+                picture.recycle()
+            }
+        }
+    }
+    private fun memoryMb(): Int {
+        repeat(3) { Runtime.getRuntime().gc(); System.runFinalization(); Thread.sleep(150) }
+        return android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }.totalPss / 1024
+    }
+    /** Opens, grades, exports and closes photos again and again, also leaving while one is still being decoded. */
+    private suspend fun verifyPhotoLeak() {
+        val context = targetContext; val files = testPhotos().take(3); val sizes = ArrayList<Int>()
+        repeat(12) { round ->
+            val file = files[round % files.size]
+            val project = photoProject(file, RapidDefaults.schema.defaults())
+            ProjectFrameRenderer(context, proxy = true).use { r -> repeat(3) { r.still8(project, 0).recycle() } }
+            if (round % 4 == 1) FrameStills.save(context, project, 0, StillOptions(StillFormat.JXL, jxl = JxlOptions(quality = 90, effort = 3)), Uri.fromFile(File(context.cacheDir, "leak.jxl")))
+            ProjectMedia.importPhoto(context, Uri.fromFile(file)); com.matthew.crs.photo.RawPhoto.release(Uri.fromFile(file))
+            sizes += memoryMb(); report("round ${round + 1}: ${sizes.last()} MB")
+        }
+        val early = sizes.subList(2, 5).max(); val late = sizes.takeLast(3).max()
+        check(late - early < 40) { "Memory grew from $early to $late MB" }
+    }
+    /** Every RAW file in the app's files/phototest: information, thumbnail, preview, grading speed, JPEG and 16-bit TIFF. */
+    private fun verifyPhotos() {
+        val context = targetContext
+        val files = File(context.getExternalFilesDir(null), "phototest").listFiles().orEmpty().filter { com.matthew.crs.photo.RawPhotoNames.isRaw(it.name) }.sortedBy { it.length() }
+        check(files.isNotEmpty()) { "Push RAW files to the app's external files/phototest first" }
+        for (file in files) {
+            val uri = Uri.fromFile(file)
+            fun <T> timed(block: () -> T): Pair<T, Long> { val t = System.nanoTime(); return block() to (System.nanoTime() - t) / 1_000_000 }
+            val (_, previewMs) = timed { com.matthew.crs.photo.RawPhoto.embeddedPreview(context, uri, 480)?.recycle() }
+            val (asset, openMs) = timed { ProjectMedia.importPhoto(context, uri) }
+            val (pw, ph) = framedProjectSize(asset.width, asset.height, RapidDefaults.schema.defaults())
+            val project = SequenceProject(width = pw, height = ph, rate = FrameRate(1)).append(asset)
+            ProjectFrameRenderer(context, proxy = true).use { renderer ->
+                val (first, firstMs) = timed { renderer.still8(project, 0) }
+                check(maxOf(first.width, first.height) in 1000..1600) { "Preview ${first.width} x ${first.height}" }
+                val times = (1..8).map { timed { renderer.still8(project, 0).recycle() }.second }.sorted()
+                File(file.parentFile, file.name + ".preview.jpg").outputStream().use { first.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                first.recycle()
+                report("${file.name}: ${asset.width}x${asset.height} embedded ${previewMs} ms, open $openMs ms, first picture $firstMs ms, grade ${times[4]} ms")
+            }
+            val expected = FrameStills.photoEdge(context, asset)
+            for (format in listOf(StillFormat.JPEG, StillFormat.TIFF16)) {
+                val out = File(file.parentFile, file.name + ".out." + format.extension)
+                val (size, ms) = timed { FrameStills.save(context, project, 0, StillOptions(format), Uri.fromFile(out))!! }
+                if (format == StillFormat.TIFF16) check(out.length() >= size.first.toLong() * size.second * 6) { "Short TIFF: ${out.length()}" }
+                else android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }.let {
+                    android.graphics.BitmapFactory.decodeFile(out.path, it); check(it.outWidth == size.first && it.outHeight == size.second) { "JPEG ${it.outWidth} x ${it.outHeight}" }
+                }
+                report("  ${format.name} ${size.first}x${size.second} in $ms ms (limit $expected), ${out.length() / 1_000_000} MB")
+                if (format == StillFormat.TIFF16) out.delete()
+            }
+        }
     }
     private fun report(text: String) { sendStatus(0, Bundle().apply { putString("stream", text + "\n") }) }
     override fun onStart() {
         try {
-            runBlocking { if (hdrStills) verifyHdrAndStills() else if (rapidSource) verifyRapidSource() else if (rapidNative) verifyRapidNative() else if (benchmark) verifyBenchmark() else if (colorCheck || gpuParity) verifyRapidNative() else if (main10HighRes) verifyMain10HighRes() else verify() }
+            runBlocking { if (photoExport) verifyPhotoExport() else if (photoLeak) verifyPhotoLeak() else if (photoGallery) verifyPhotoGallery() else if (photos) verifyPhotos() else if (hdrStills) verifyHdrAndStills() else if (rapidSource) verifyRapidSource() else if (rapidNative) verifyRapidNative() else if (benchmark) verifyBenchmark() else if (colorCheck || gpuParity) verifyRapidNative() else if (main10HighRes) verifyMain10HighRes() else verify() }
             finish(Activity.RESULT_OK, Bundle().apply { putString("stream", when {
                 rapidNative -> "PASS: independent RapidRAW JNI/Vulkan controls\n"
                 rapidSource -> "PASS: MHC to independent RapidRAW source preview\n"
                 benchmark -> "PASS: pipeline benchmark completed\n"
+                photoExport -> "PASS: JPEG, Ultra HDR and JPEG XL exports\n"
+                photoLeak -> "PASS: opening, grading and exporting photos gives memory back\n"
+                photoGallery -> "PASS: photo gallery loads, stops and makes room for the editor\n"
+                photos -> "PASS: RAW photos open, grade and export\n"
                 hdrStills -> "PASS: HLG framed export and stills\n"
                 else -> "PASS: project/RAW/video/audio/CinemaDNG integration\n"
             }) })
@@ -224,7 +365,7 @@ class ProjectInstrumentation : Instrumentation() {
         report("HLG HDR export passed: 9:16 framed, BT.2020 / HLG tagged")
         for (format in com.matthew.crs.project.StillFormat.entries) {
             val still = File(dir, "still.${format.extension}")
-            com.matthew.crs.project.FrameStills.save(context, framed, 0, format, Uri.fromFile(still))
+            com.matthew.crs.project.FrameStills.save(context, framed, 0, StillOptions(format), Uri.fromFile(still))
             val head = still.inputStream().use { it.readNBytes(4) }
             when (format) {
                 com.matthew.crs.project.StillFormat.JPEG -> android.graphics.BitmapFactory.decodeFile(still.path).let { b ->

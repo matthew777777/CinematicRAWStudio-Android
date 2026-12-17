@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 data class Take(val uri: Uri, val name: String, val bytes: Long, val modified: Long)
@@ -51,10 +53,20 @@ data class TakeCard(val thumb: Bitmap?, val info: ClipInfo?)
 private const val PREFS = "gallery"
 private const val KEY_TREE = "tree"
 
-private object Thumbs {
-    val cache = LruCache<String, TakeCard>(96)
+internal object Thumbs {
+    /** Pictures by size, not by count; what is known about a take stays. */
+    val cache = object : LruCache<String, TakeCard>(24 shl 20) { override fun sizeOf(key: String, value: TakeCard) = value.thumb?.allocationByteCount ?: 64 }
+    val infos = java.util.concurrent.ConcurrentHashMap<String, ClipInfo>()
+    var options: GalleryOptions? = null
+    fun put(key: String, card: TakeCard): TakeCard {
+        val small = card.thumb?.let { if (it.config == Bitmap.Config.RGB_565) it else it.copy(Bitmap.Config.RGB_565, false) }
+        card.info?.let { infos[key] = it }
+        return TakeCard(small, card.info).also { cache.put(key, it) }
+    }
     /** Last listing per folder: returning to the gallery shows it at once, then refreshes. */
     val listings = HashMap<String, List<Take>>()
+    /** Takes without a stored preview are developed: not a whole screen of them at once. */
+    val loading = kotlinx.coroutines.sync.Semaphore(2)
 }
 
 /** One DocumentsContract query for name, size and date of every child (no per-file IPC). */
@@ -92,7 +104,7 @@ private fun readDisk(context: Context, take: Take): TakeCard? = runCatching {
         o.getInt("audioBits"), o.getLong("wavSize"), o.getBoolean("recovered"), o.optInt("codec"), o.optInt("bitDepth"),
         o.optString("make"), o.optString("model"), o.optJSONArray("neutral")?.let { a -> List(a.length()) { a.getDouble(it) } } ?: emptyList())
     val jpg = java.io.File(dir, diskKey(take) + ".jpg")
-    TakeCard(if (jpg.exists()) android.graphics.BitmapFactory.decodeFile(jpg.path) else null, info)
+    TakeCard(if (jpg.exists()) android.graphics.BitmapFactory.decodeFile(jpg.path, android.graphics.BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }) else null, info)
 }.getOrNull()
 
 private fun writeDisk(context: Context, take: Take, card: TakeCard) {
@@ -128,17 +140,19 @@ private fun renderThumb(clip: CrawClip): Bitmap? {
     }
 }
 
+private suspend fun card(context: Context, take: Take): TakeCard = Thumbs.cache.get(take.uri.toString())
+    ?: Thumbs.loading.withPermit { withContext(Dispatchers.IO) { loadCard(context, take) } }
+
 /** Embedded preview or developed first frame, plus metadata. */
 private fun loadCard(context: Context, take: Take): TakeCard {
     val uri = take.uri
     Thumbs.cache.get(uri.toString())?.let { return it }
-    readDisk(context, take)?.let { Thumbs.cache.put(uri.toString(), it); return it }
+    readDisk(context, take)?.let { return Thumbs.put(uri.toString(), it) }
     val card = CrawClip.open(context, uri)?.use { clip ->
         TakeCard(embeddedThumb(context, uri, clip) ?: renderThumb(clip), clip.info)
     } ?: TakeCard(null, null)
-    Thumbs.cache.put(uri.toString(), card)
     writeDisk(context, take, card)
-    return card
+    return Thumbs.put(uri.toString(), card)
 }
 
 fun formatDuration(seconds: Double): String {
@@ -153,7 +167,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     // System bars are hidden app-wide (MainActivity): full-screen look.
     val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
-    LaunchedEffect(Unit) { SettingsClipboard.load(context) }
+    LaunchedEffect(Unit) { SettingsClipboard.load(context); LibraryMarks.load(context) }
     var tree by remember { mutableStateOf(prefs.getString(KEY_TREE, null)?.let(Uri::parse)) }
     var takes by remember { mutableStateOf<List<Take>?>(tree?.let { Thumbs.listings[it.toString()] }) }
     var exportJobs by remember { mutableStateOf(false) }
@@ -163,8 +177,13 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     var compactPicker by remember { mutableStateOf(false) }
     var dngUris by remember { mutableStateOf<List<Uri>?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
-    var sort by rememberSaveable { mutableStateOf(TakeSort.Newest) }
-    var filter by rememberSaveable { mutableStateOf(TakeFilter.All) }
+    val scope = rememberCoroutineScope()
+    var options by remember { mutableStateOf(Thumbs.options ?: GalleryOptions.load(context, "takes")) }
+    LaunchedEffect(options) { Thumbs.options = options }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var deleteSelected by remember { mutableStateOf(false) }
+    var resetSelected by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(selected.isNotEmpty()) { selected = emptySet() }
     var sortSheet by remember { mutableStateOf(false) }
     // Long-press menu and what it opens.
     var menuFor by remember { mutableStateOf<Take?>(null) }
@@ -206,39 +225,26 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     }
     // Duration sort and the RAW/RGB/audio filters need each take's metadata:
     // loaded in the background (disk-cached after the first time) only then.
-    val needInfo = sort == TakeSort.Longest || filter != TakeFilter.All
+    val needInfo = options.sort == GallerySort.Length || options.types.isNotEmpty()
     val infos by produceState(emptyMap<String, ClipInfo?>(), takes, needInfo) {
         if (!needInfo) return@produceState
         val list = takes.orEmpty()
         val out = HashMap<String, ClipInfo?>()
-        list.forEach { t -> out[t.uri.toString()] = Thumbs.cache.get(t.uri.toString())?.info }
+        list.forEach { t -> out[t.uri.toString()] = Thumbs.infos[t.uri.toString()] }
         value = out.toMap()
-        withContext(Dispatchers.IO) {
-            list.filter { out[it.uri.toString()] == null }.forEach { t ->
-                out[t.uri.toString()] = loadCard(context, t).info
-                value = out.toMap()
-            }
+        list.filter { out[it.uri.toString()] == null }.forEach { t ->
+            out[t.uri.toString()] = card(context, t).info
+            value = out.toMap()
         }
     }
-    val filtered = remember(takes, query, sort, filter, infos) {
-        takes.orEmpty().filter { it.name.contains(query, ignoreCase = true) }
-            .filter { t ->
-                val i = infos[t.uri.toString()]
-                when (filter) {
-                    TakeFilter.All -> true
-                    TakeFilter.Bayer -> i == null || !i.rgb
-                    TakeFilter.Rgb -> i == null || i.rgb
-                    TakeFilter.Audio -> i == null || i.hasAudio
-                }
-            }
-            .let { list -> when (sort) {
-                TakeSort.Newest -> list.sortedByDescending { it.modified }
-                TakeSort.Oldest -> list.sortedBy { it.modified }
-                TakeSort.Name -> list.sortedBy { it.name.lowercase() }
-                TakeSort.Largest -> list.sortedByDescending { it.bytes }
-                TakeSort.Longest -> list.sortedByDescending { infos[it.uri.toString()]?.durationSeconds ?: -1.0 }
-            } }
+    val edited by produceState(emptySet<String>(), takes, options.edited != null, refresh) {
+        if (options.edited != null) value = withContext(Dispatchers.IO) { editedAmong(context, takes.orEmpty().map { it.uri.toString() }) }
     }
+    val filtered by remember { derivedStateOf {
+        options.arrange(takes.orEmpty().filter { it.name.contains(query, ignoreCase = true) }, { LibraryMarks.of(it.uri.toString()) },
+            { it.uri.toString() in edited }, { t -> infos[t.uri.toString()]?.let { i -> setOfNotNull(if (i.rgb) "Binned RGB" else "Bayer RAW", "With audio".takeIf { _ -> i.hasAudio }) } },
+            { it.name }, { it.modified }, { it.bytes }, { infos[it.uri.toString()]?.durationSeconds ?: -1.0 })
+    } }
     @Composable fun Search(modifier: Modifier) {
         Row(modifier.height(if (landscape) 34.dp else 40.dp)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
@@ -262,8 +268,8 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     }
     @Composable fun Sort() {
         if (tree != null) TextButton(onClick = { sortSheet = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-            Icon(if (filter == TakeFilter.All) Icons.AutoMirrored.Filled.Sort else Icons.Default.FilterList, null, Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp)); Text(if (filter == TakeFilter.All) sort.title.substringBefore(' ') else filter.title, fontSize = 12.sp)
+            Icon(if (options.filters == 0) Icons.AutoMirrored.Filled.Sort else Icons.Default.FilterList, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp)); Text(if (options.filters == 0) "View" else "View · ${options.filters}", fontSize = 12.sp)
         }
     }
     val subtitle = if (tree == null) "Your footage. Ready to develop." else
@@ -317,6 +323,17 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                 Search(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
                 Spacer(Modifier.height(4.dp))
             }
+            if (selected.isNotEmpty()) SelectionBar(selected, filtered.size, onAll = { selected = filtered.map { it.uri.toString() }.toSet() }, onClose = { selected = emptySet() },
+                onPaste = SettingsClipboard.copied?.let { copied -> {
+                    val keys = selected; selected = emptySet()
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            // RGB takes are not graded.
+                            takes.orEmpty().filter { it.uri.toString() in keys }.forEach { t -> if (card(context, t).info?.rgb == false) RapidGradeStore.save(context, t.uri.toString(), copied.grade()) }
+                        }
+                        refresh++
+                    }
+                } }, onReset = { resetSelected = true }, onDelete = { deleteSelected = true })
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     error != null -> Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -336,13 +353,17 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                         }
                     }
                     takes == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    filtered.isEmpty() -> Text(if (query.isBlank()) "No .craw takes in this folder" else "No takes match “$query”",
+                    filtered.isEmpty() -> Text(if (options.filters > 0) "No takes match the filters" else if (query.isBlank()) "No .craw takes in this folder" else "No takes match “$query”",
                         Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else -> LazyVerticalGrid(columns = GridCells.Adaptive(if (landscape) 240.dp else 170.dp),
+                    else -> LazyVerticalGrid(columns = GridCells.Adaptive(listOf(110.dp, if (landscape) 240.dp else 170.dp, 320.dp)[options.size]),
                         contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(filtered, key = { it.uri.toString() }) { take ->
-                            TakeTile(take, onLongClick = { menuFor = take }) { onOpen(take.uri) }
+                            val key = take.uri.toString()
+                            fun toggle() { selected = if (key in selected) selected - key else selected + key }
+                            TakeTile(take, options, key in selected, onLongClick = { if (selected.isEmpty()) menuFor = take else toggle() }) {
+                                if (selected.isEmpty()) onOpen(take.uri) else toggle()
+                            }
                         }
                     }
                 }
@@ -352,10 +373,30 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     }
     if (exportJobs) com.matthew.crs.project.ExportPanel(onDismiss = { exportJobs = false })
     if (about) AboutSheet(onDismiss = { about = false })
-    if (sortSheet) SortFilterSheet(sort, filter, onSort = { sort = it }, onFilter = { filter = it }, onDismiss = { sortSheet = false })
+    if (sortSheet) GalleryOptionsSheet(options, GallerySort.entries, listOf("Bayer RAW", "Binned RGB", "With audio"),
+        onChange = { options = it; it.save(context, "takes") }, onDismiss = { sortSheet = false })
+    if (resetSelected) ConfirmDialog("Reset edits?", "The grades of ${selected.size} takes are removed. The recordings are not changed.", "Reset", { resetSelected = false }) {
+        val keys = selected; selected = emptySet()
+        scope.launch { withContext(Dispatchers.IO) { keys.forEach { RapidGradeStore.delete(context, it) } }; refresh++ }
+    }
+    if (deleteSelected) {
+        val doomed = takes.orEmpty().filter { it.uri.toString() in selected }
+        ConfirmDialog("Delete ${doomed.size} takes?", "%.1f GB will be deleted from the folder. This cannot be undone.".format(doomed.sumOf { it.bytes } / 1e9), "Delete", { deleteSelected = false }) {
+            selected = emptySet()
+            scope.launch {
+                val failed = withContext(Dispatchers.IO) { doomed.filter { t -> runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, t.uri) }.getOrDefault(false).not() } }
+                val gone = (doomed - failed.toSet()).map { it.uri.toString() }
+                LibraryMarks.change(context, gone) { Mark() }
+                gone.forEach { Thumbs.cache.remove(it) }
+                if (failed.isNotEmpty()) deleteError = "Cannot delete ${failed.size} of ${doomed.size} takes."
+                refresh++
+            }
+        }
+    }
     menuFor?.let { take ->
         TakeActionsSheet(take, onDismiss = { menuFor = null },
             onEdit = { menuFor = null; onOpen(take.uri) },
+            onSelect = { menuFor = null; selected = setOf(take.uri.toString()) },
             onInfo = { menuFor = null; infoFor = take },
             onExport = { menuFor = null; exportFor = take },
             onExportDng = { menuFor = null; dngUris = listOf(take.uri) },
@@ -363,13 +404,13 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
             onAddToProject = { menuFor = null; projectFor = take },
             onDelete = { menuFor = null; deleteFor = take },
             // Copied settings onto this take (keeps its RAW corrections); RGB takes are not graded.
-            onPaste = SettingsClipboard.copied?.takeIf { Thumbs.cache.get(take.uri.toString())?.info?.rgb != true }?.let { copied -> {
+            onPaste = SettingsClipboard.copied?.takeIf { Thumbs.infos[take.uri.toString()]?.rgb != true }?.let { copied -> {
                 menuFor = null
                 val key = take.uri.toString()
                 RapidGradeStore.save(context, key, copied.grade())
             } })
     }
-    infoFor?.let { take -> TakeInfoSheet(take, Thumbs.cache.get(take.uri.toString())?.info, onDismiss = { infoFor = null }) }
+    infoFor?.let { take -> TakeInfoSheet(take, Thumbs.infos[take.uri.toString()], onDismiss = { infoFor = null }) }
     exportFor?.let { take ->
         com.matthew.crs.project.ExportPanel(prepare = {
             singleTakeProject(context, take.uri, RapidGradeSnapshot((RapidGradeStore.load(context, take.uri.toString(), RapidDefaults.schema) ?: RapidDefaults.schema.defaults()).encode()))
@@ -413,22 +454,23 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
 /** Thumbnail with codec/RGB/audio and duration badges; tap opens, long press shows the take's actions. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun TakeTile(take: Take, onLongClick: () -> Unit, onClick: () -> Unit) {
+private fun TakeTile(take: Take, options: GalleryOptions, selected: Boolean, onLongClick: () -> Unit, onClick: () -> Unit) {
     val context = LocalContext.current
     val card by produceState<TakeCard?>(initialValue = Thumbs.cache.get(take.uri.toString()), take.uri) {
-        if (value == null) value = withContext(Dispatchers.IO) { loadCard(context, take) }
+        if (value == null) value = card(context, take)
     }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     Column(Modifier.clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surface)
-        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+        .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
         .combinedClickable(onClick = onClick, onLongClickLabel = "Take actions", onLongClick = {
             haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); onLongClick()
         })) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black), contentAlignment = Alignment.Center) {
             val thumb = card?.thumb
-            if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = if (options.whole) ContentScale.Fit else ContentScale.Crop)
             else Icon(Icons.Default.Movie, null, tint = Color.DarkGray)
-            card?.info?.let { i ->
+            MarkBadge(LibraryMarks.of(take.uri.toString()), Modifier.align(Alignment.TopEnd).padding(6.dp))
+            card?.info?.takeIf { options.size > 0 }?.let { i ->
                 Row(Modifier.align(Alignment.TopStart).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Badge(if (i.rgb) "RGB" else "RAW", accent = !i.rgb)
                     if (i.codecName.isNotEmpty()) Badge(i.codecName.uppercase())
@@ -438,7 +480,7 @@ private fun TakeTile(take: Take, onLongClick: () -> Unit, onClick: () -> Unit) {
                 if (i.recovered) Badge("RECOVERED", Modifier.align(Alignment.BottomStart).padding(6.dp))
             }
         }
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+        if (options.details) Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(take.name.removeSuffix(".craw"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
             val i = card?.info
             Text(

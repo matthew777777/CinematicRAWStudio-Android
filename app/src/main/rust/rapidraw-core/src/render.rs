@@ -259,6 +259,36 @@ impl RapidRenderer {
         Ok(())
     }
 
+    /// Develops a RAW photo at this renderer's size, piece by piece into the source texture.
+    pub fn upload_photo(&mut self,photo:&crate::photo::Photo)->Result<(),String> {
+        self.resources.reset_source();
+        let size=wgpu::Extent3d{width:self.width,height:self.height,depth_or_array_layers:1};
+        let texture=self.input.take().map(|previous|previous.texture).unwrap_or_else(||self.context.device.create_texture(&wgpu::TextureDescriptor {
+            label:Some("RapidRAW photo"),size,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba16Float,
+            usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::COPY_SRC|wgpu::TextureUsages::STORAGE_BINDING,view_formats:&[]}));
+        // Written pieces wait in staging memory until the queue runs: run it every 8 MB.
+        const STAGED:usize=8<<20;
+        let (context,mut staged)=(&self.context,0usize);
+        let flush=||context.device.poll(wgpu::PollType::Wait{submission_index:Some(context.queue.submit([])),timeout:Some(std::time::Duration::from_secs(60))}).map(|_|()).map_err(|e|e.to_string());
+        photo.develop(self.width as usize,self.height as usize,|x,y,w,h,words| {
+            context.queue.write_texture(wgpu::TexelCopyTextureInfo{texture:&texture,mip_level:0,
+                origin:wgpu::Origin3d{x:x as u32,y:y as u32,z:0},aspect:wgpu::TextureAspect::All},bytemuck::cast_slice(words),
+                wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(w as u32*8),rows_per_image:Some(h as u32)},
+                wgpu::Extent3d{width:w as u32,height:h as u32,depth_or_array_layers:1});
+            staged+=words.len()*2;
+            if staged>=STAGED {staged=0;flush()?;}
+            Ok(())
+        })?;
+        flush()?;
+        let view=texture.create_view(&Default::default());
+        // Not footage: tone statistics and noise are measured on this picture.
+        self.input=Some(GpuImageEntry{id:self.next_id,texture,texture_view:view,
+            is_raw:1,guided:GuidedCache::default(),width:self.width,height:self.height,
+            scale:1.0/self.resources.source_scale,footage:false,noise_key:self.next_id});
+        self.next_id=self.next_id.checked_add(1).ok_or("Source identity overflow")?;
+        Ok(())
+    }
+
     /// Camera-linear -> RapidRAW's calibrated scene-linear working space.
     /// Matrix/WB derivation uses the unchanged upstream dual-illuminant routines.
     pub fn upload_camera(&mut self, words:&[u16],matrix_a:&[f32],matrix_d65:&[f32],neutral:&[f32]) -> Result<crate::white_balance::WhiteBalance,String> {
@@ -524,7 +554,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
 }
 
 thread_local! {static LAST_ERROR:std::cell::RefCell<String>=const {std::cell::RefCell::new(String::new())};}
-fn fail(error:String)->i32 {LAST_ERROR.with(|slot|*slot.borrow_mut()=error);-1}
+pub(crate) fn fail(error:String)->i32 {LAST_ERROR.with(|slot|*slot.borrow_mut()=error);-1}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_last_error(output:*mut u8,capacity:usize)->usize {
     LAST_ERROR.with(|slot|{let error=slot.borrow();let length=error.len().min(capacity);
@@ -591,6 +621,23 @@ pub unsafe extern "C" fn crs_rapidraw_render16(renderer: *const RapidRenderer, p
         Err(error) => fail(error)
     }
 }
+
+/// A graded frame handed to the caller without another copy: RGBA16F, display encoded.
+pub struct Graded { words:Vec<u16> }
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_graded_new(renderer:*const RapidRenderer,parameters:*const u8,length:usize,size:*mut u32)->*mut Graded {
+    if renderer.is_null()||parameters.is_null()||size.is_null()||length!=std::mem::size_of::<AllAdjustments>() {fail("Invalid export buffers".into());return std::ptr::null_mut();}
+    let renderer=unsafe{&*renderer};
+    let packed=bytemuck::pod_read_unaligned(unsafe{std::slice::from_raw_parts(parameters,length)});
+    match renderer.render16(packed) {
+        Ok(words)=>{let(w,h)=renderer.output_size();unsafe{*size=w;*size.add(1)=h;}Box::into_raw(Box::new(Graded{words}))}
+        Err(error)=>{fail(error);std::ptr::null_mut()}
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_graded_words(graded:*const Graded)->*const u16 { unsafe{&*graded}.words.as_ptr() }
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_graded_free(graded:*mut Graded) { if !graded.is_null(){drop(unsafe{Box::from_raw(graded)});} }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_upload_bayer(renderer:*mut RapidRenderer,words:*const u16,length:usize,channels:*const i32,levels:*const f32,white:f32,a:*const f32,d65:*const f32,neutral:*const f32,white_balance:*mut f64)->i32 {

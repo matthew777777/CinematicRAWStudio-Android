@@ -22,7 +22,8 @@ import kotlinx.coroutines.*
 fun ProjectsScreen(onOpen: (String) -> Unit, onBack: (() -> Unit)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var projects by remember { mutableStateOf<List<SequenceProject>?>(null) }
+    var projects by remember { mutableStateOf(ProjectStore.latest) }
+    LaunchedEffect(projects) { if (projects != null) ProjectStore.latest = projects }
     var create by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var fps by remember { mutableIntStateOf(30) }

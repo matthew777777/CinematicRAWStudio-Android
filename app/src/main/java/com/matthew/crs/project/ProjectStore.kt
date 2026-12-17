@@ -9,6 +9,8 @@ import org.json.JSONObject
 import java.io.File
 
 object ProjectStore {
+    /** The list as last shown, so that the tab opens with it. */
+    @Volatile var latest: List<SequenceProject>? = null
     private fun directory(context: Context) = File(context.filesDir, "projects").apply { mkdirs() }
     private fun file(context: Context, id: String): File {
         require(id.matches(Regex("[a-zA-Z0-9-]{1,80}")))

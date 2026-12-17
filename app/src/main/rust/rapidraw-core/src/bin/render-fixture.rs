@@ -162,7 +162,7 @@ fn check_framing_and_hlg(renderer:&mut crs_rapidraw_core::render::RapidRenderer,
     let mut bright=defaults.clone(); bright["exposure"]=1.5.into();
     renderer.configure(&bright.to_string(),1.0,true)?;
     let sdr=prepare(&bright.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None)?;
-    let hdr=crs_rapidraw_core::prepare_for(&bright.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None,true)?;
+    let hdr=crs_rapidraw_core::prepare_for(&bright.to_string(),true,6504.0,0.0,RawExposure::default(),BaselineOptions::default(),None,crs_rapidraw_core::Target::Hdr)?;
     let codes=|p:&[u8]|p[..(width*height*2) as usize].chunks_exact(2).map(|c|u16::from_le_bytes([c[0],c[1]])>>6).collect::<Vec<_>>();
     let s=codes(&renderer.render_p010(sdr,width,height,&UNFRAMED(width,height))?);
     let mut framing=UNFRAMED(width,height); framing[7]=1.0;

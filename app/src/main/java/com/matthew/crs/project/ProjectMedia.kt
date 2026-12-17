@@ -50,6 +50,12 @@ object ProjectMedia {
             } else asset
         } ?: error("Cannot open $name. Choose the source again to grant access.")
     }
+    /** A RAW photo of any camera as a one-frame source. */
+    fun importPhoto(context: Context, uri: Uri): SourceAsset {
+        val info = com.matthew.crs.photo.RawPhoto.prepare(context, uri)
+        return SourceAsset(uri = uri.toString(), name = name(context, uri), kind = AssetKind.PHOTO,
+            durationUs = 1_000_000, width = info.width, height = info.height, frames = 1, fps = 1.0)
+    }
     fun importAudio(context: Context, uri: Uri): SourceAsset {
         val asset = SourceAsset(uri = uri.toString(), name = name(context, uri), kind = AssetKind.AUDIO,
             durationUs = 1, hasAudio = true)
@@ -81,7 +87,34 @@ object ProjectMedia {
 }
 
 /** One RapidRAW Vulkan engine for scheduled playback and full-resolution exports. */
-class ProjectFrameRenderer(private val context: Context, private val proxy: Boolean = false) : AutoCloseable {
+class ProjectFrameRenderer(private val context: Context, private val proxy: Boolean = false,
+    /** Longest edge a photo is developed at; 0 = its own. */
+    private val photoEdge: Int = if (proxy) PHOTO_PREVIEW_EDGE else 0) : AutoCloseable {
+    companion object {
+        const val PHOTO_PREVIEW_EDGE = 1600
+        /** [graded] as its [geometry] frames it, at the same scale; [graded] itself when unframed, else it is recycled. */
+        internal fun framed(graded: Bitmap, geometry: com.matthew.crs.rapidraw.FrameGeometry): Bitmap {
+            if (geometry.isIdentity) return graded
+            val scale = graded.width.toDouble() / geometry.sourceWidth  // graded frame vs full resolution
+            val out = Bitmap.createBitmap((geometry.outputWidth * scale).toInt().coerceAtLeast(2), (geometry.outputHeight * scale).toInt().coerceAtLeast(2), Bitmap.Config.ARGB_8888)
+            drawFramed(Canvas(out).apply { drawColor(Color.BLACK) }, graded, geometry, out.width, out.height, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            graded.recycle()
+            return out
+        }
+        private fun drawFramed(canvas: Canvas, bitmap: Bitmap, geometry: com.matthew.crs.rapidraw.FrameGeometry, width: Int, height: Int, paint: Paint) {
+            val aspect = (geometry.outputWidth / geometry.outputHeight).toFloat()
+            val w = minOf(width.toFloat(), height * aspect); val h = w / aspect
+            val left = (width - w) / 2; val top = (height - h) / 2
+            val toBitmap = android.graphics.Matrix().apply {
+                setValues(geometry.destinationToBitmap(bitmap.width, bitmap.height, left, top, w, h) + floatArrayOf(0f, 0f, 1f))
+            }
+            val toCanvas = android.graphics.Matrix()
+            check(toBitmap.invert(toCanvas)) { "Framing cannot be drawn" }
+            canvas.save(); canvas.clipRect(left, top, left + w, top + h)
+            canvas.drawBitmap(bitmap, toCanvas, paint)
+            canvas.restore()
+        }
+    }
     // CPU decode-ahead: while the render thread grades frame N, a producer
     // thread decodes+bins upcoming frames into free slots (RapidFrameSource).
     // Requests coalesce through a tiny mailbox: the producer always works on
@@ -196,6 +229,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private fun prepare(sample: VideoSample) {
         check(sample.clip.legacyGrade == null) { "${sample.asset.name} has a legacy grade. Reset its grade to render with RapidRAW." }
+        if (sample.asset.kind == AssetKind.PHOTO) { preparePhoto(sample.asset); return }
         if (assetId != sample.asset.id) {
             closeSource()
             val opened = com.matthew.crs.rapidraw.RapidFrameSource.open(context, Uri.parse(sample.asset.uri), proxy)
@@ -209,6 +243,20 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             }
         }
         metadata = PipelineTiming.measure("preview.decode_upload") { source!!.upload(sample.sourceFrame, compute!!) }
+    }
+    /** Develops a photo once; the RAW data is released as soon as the GPU has the picture. */
+    private fun preparePhoto(asset: SourceAsset) {
+        if (assetId == asset.id && metadata != null) return
+        closeSource()
+        val uri = Uri.parse(asset.uri)
+        com.matthew.crs.photo.RawPhoto.take(context, uri).use { photo ->
+            val (width, height) = photo.size(photoEdge)
+            val created = com.matthew.crs.rapidraw.RapidComputeSession(width, height)
+            compute = created
+            metadata = created.uploadPhoto(photo)
+            captured = photo.info.run { StillMetadata(make, model, lens, iso, exposureSeconds, aperture, focalLength, taken) }
+            assetId = asset.id
+        }
     }
     /** What the monitor shows besides the saved grade; never part of an export.
      *  [framing] false shows the whole frame, uncropped (while framing or masking). */
@@ -227,7 +275,8 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame))
         // Unframed, the monitor takes the whole frame's shape.
         val (canvasWidth, canvasHeight) = if (!view.framing && sample != null) projectSizeFor(sample.asset.width, sample.asset.height) else project.width to project.height
-        val monitorScale = if (proxy) minOf(1.0, 1280.0 / maxOf(canvasWidth, canvasHeight)) else 1.0
+        val monitorEdge = if (sample?.asset?.kind == AssetKind.PHOTO) photoEdge.toDouble() else 1280.0
+        val monitorScale = if (proxy) minOf(1.0, monitorEdge / maxOf(canvasWidth, canvasHeight)) else 1.0
         val monitorWidth = (canvasWidth * monitorScale).toInt().coerceAtLeast(2)
         val monitorHeight = (canvasHeight * monitorScale).toInt().coerceAtLeast(2)
         if (outputs.firstOrNull()?.width != monitorWidth || outputs.firstOrNull()?.height != monitorHeight) {
@@ -263,7 +312,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
                 val width = bitmap.width * scale; val height = bitmap.height * scale
                 canvas.drawBitmap(bitmap, null, RectF((out.width-width)/2, (out.height-height)/2,
                     (out.width+width)/2, (out.height+height)/2), paint)
-            } else drawFramed(canvas, bitmap, geometry, out.width, out.height)
+            } else drawFramed(canvas, bitmap, geometry, out.width, out.height, paint)
         } finally { if (cached == null && (!proxy || cache[key]?.bitmap !== bitmap)) bitmap.recycle() }
         return PipelineTiming.measure("preview.present") { publish(out) }
     }
@@ -308,13 +357,26 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: error("No picture at this frame")
         prepare(sample)
         val graded = compute!!.render(sample.clip.grade.grade(), metadata!!)
-        val g = geometry(sample)
-        if (g.isIdentity) return graded
-        val scale = graded.width.toDouble() / g.sourceWidth  // graded frame vs full resolution
-        val out = Bitmap.createBitmap((g.outputWidth * scale).toInt().coerceAtLeast(2), (g.outputHeight * scale).toInt().coerceAtLeast(2), Bitmap.Config.ARGB_8888)
-        drawFramed(Canvas(out).apply { drawColor(Color.BLACK) }, graded, g, out.width, out.height)
-        graded.recycle()
-        return out
+        return framed(graded, geometry(sample))
+    }
+
+    /** [frame] graded and framed for a JPEG or JPEG XL file, with the photo's capture information. */
+    fun still(project: SequenceProject, frame: Long, options: StillOptions): Pair<com.matthew.crs.rapidraw.StillFrame, StillMetadata?> {
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: error("No picture at this frame")
+        prepare(sample)
+        val jxl = options.jxl.takeIf { options.format == StillFormat.JXL }
+        val samples = when { jxl == null -> com.matthew.crs.rapidraw.StillFrame.Samples.Rgba8; jxl.isFloat -> com.matthew.crs.rapidraw.StillFrame.Samples.RgbHalf
+            else -> com.matthew.crs.rapidraw.StillFrame.Samples.Rgb16 }
+        return compute!!.still(sample.clip.grade.grade(), metadata!!, geometry(sample), samples, pq = jxl?.pq == true,
+            p3 = jxl?.displayP3 ?: options.jpeg.displayP3, gainMap = jxl == null && options.jpeg.ultraHdr) to captured
+    }
+    private var captured: StillMetadata? = null
+
+    /** [still8]'s counterpart as a 16-bit TIFF; returns its width and height. */
+    fun writeTiff16(project: SequenceProject, frame: Long, fd: Int): Pair<Int, Int> {
+        val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: error("No picture at this frame")
+        prepare(sample)
+        return compute!!.writeTiff16(sample.clip.grade.grade(), metadata!!, geometry(sample), fd)
     }
 
     /** 16-bit framed still: width, height and RGB samples (display-encoded, 0..65535). */
@@ -326,19 +388,6 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         return com.matthew.crs.rapidraw.StillImage.frame16(halves, session.outputWidth, session.outputHeight, geometry(sample))
     }
 
-    private fun drawFramed(canvas: Canvas, bitmap: Bitmap, geometry: com.matthew.crs.rapidraw.FrameGeometry, width: Int, height: Int) {
-        val aspect = (geometry.outputWidth / geometry.outputHeight).toFloat()
-        val w = minOf(width.toFloat(), height * aspect); val h = w / aspect
-        val left = (width - w) / 2; val top = (height - h) / 2
-        val toBitmap = android.graphics.Matrix().apply {
-            setValues(geometry.destinationToBitmap(bitmap.width, bitmap.height, left, top, w, h) + floatArrayOf(0f, 0f, 1f))
-        }
-        val toCanvas = android.graphics.Matrix()
-        check(toBitmap.invert(toCanvas)) { "Framing cannot be drawn" }
-        canvas.save(); canvas.clipRect(left, top, left + w, top + h)
-        canvas.drawBitmap(bitmap, toCanvas, paint)
-        canvas.restore()
-    }
     /** The clip at [frame] with [grade], at most [size] px wide: LUT previews. */
     fun preview(project: SequenceProject, frame: Long, grade: com.matthew.crs.rapidraw.RapidRawGrade, size: Int): Bitmap? {
         prepare(SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return null)
@@ -353,12 +402,12 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         val scale = metadata!!.coordinateScale; val session = compute!!
         return session.pick((x * scale).toInt().coerceIn(0, session.width - 1), (y * scale).toInt().coerceIn(0, session.height - 1))
     }
-    val asShotKelvin: Double? get() = metadata?.asShotTemperature
+    val asShot: com.matthew.crs.rapidraw.WhiteBalance? get() = metadata?.let { com.matthew.crs.rapidraw.WhiteBalance(it.asShotTemperature, it.asShotTint) }
     private fun closeSource() {
         runCatching { compute?.detachSurface() }; surfaceAttached = false
         compute?.close(); compute = null
         source?.close(); source = null
-        metadata = null; assetId = null
+        metadata = null; assetId = null; captured = null
     }
     // Published bitmaps are deliberately not recycled here either (see
     // publish): Compose may still be drawing the last copy while the

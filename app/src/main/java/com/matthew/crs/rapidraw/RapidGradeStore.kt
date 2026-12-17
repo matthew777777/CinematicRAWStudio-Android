@@ -13,6 +13,8 @@ object RapidGradeStore {
         val f=file(context,source); if(!f.baseFile.exists() && !File(f.baseFile.path+".bak").exists()) return null
         return schema.decode(f.openRead().bufferedReader().use { it.readText() })
     }
+    /** Back to the defaults. */
+    @Synchronized fun delete(context: Context,source: String) = file(context,source).delete()
     @Synchronized fun copy(context: Context,source: String,target: String) {
         val input=file(context,source)
         if(!input.baseFile.exists() && !File(input.baseFile.path+".bak").exists())return

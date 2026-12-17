@@ -15,12 +15,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardType
@@ -48,7 +45,7 @@ private val groups = mapOf(
     RapidSection.Basic to listOf(
         Group("Light", "basic", true, "exposure", "brightness", "contrast", "highlights", "shadows", "whites", "blacks")),
     RapidSection.Color to listOf(
-        Group("White balance", "whiteBalance", true, "temperature", "tint"),
+        Group("White balance", "whiteBalance", true, "whiteBalance", "temperature", "tint"),
         Group("Saturation", "colorPresence", true, "vibrance", "saturation"),
         Group("Hue shift", "hue", true, "hue"),
         Group("Colour mixer", "colorMixer", true, "hsl"),
@@ -89,7 +86,7 @@ internal fun controlLabel(key: String) = labels[key]
         RapidSection.Crop -> RapidCropPanel(grade, sourceWidth, sourceHeight, change)
         else -> {
             if (section == RapidSection.Basic) OutputRow(grade, change)
-            RapidGroups(section, grade, false, change)
+            RapidGroups(section, grade, false, tools.player?.asShot ?: WhiteBalance(6504.0, 0.0), change)
         }
     }
 }
@@ -108,7 +105,7 @@ internal fun controlLabel(key: String) = labels[key]
     }
 }
 
-@Composable internal fun RapidGroups(section: RapidSection, grade: RapidRawGrade, local: Boolean, change: (RapidRawGrade) -> Unit) {
+@Composable internal fun RapidGroups(section: RapidSection, grade: RapidRawGrade, local: Boolean, asShot: WhiteBalance? = null, change: (RapidRawGrade) -> Unit) {
     val schema = RapidDefaults.schema
     if (section == RapidSection.Curves) {
         GroupCard("Curves", grade.active("curves"), listOf("pointCurves", "parametricCurve").any { grade.changed(it) },
@@ -116,10 +113,13 @@ internal fun controlLabel(key: String) = labels[key]
         return
     }
     groups[section].orEmpty().filter { !local || it.local }.forEach { group ->
-        GroupCard(group.title, group.tool?.let(grade::active), group.keys.any { grade.changed(it) },
+        // A mask shifts the picture's white balance, so it keeps relative steps.
+        val keys = if (local) group.keys.filter { it != "whiteBalance" } else group.keys.toList()
+        GroupCard(group.title, group.tool?.let(grade::active), keys.any { grade.changed(it) },
             group.tool?.let { tool -> { on: Boolean -> change(grade.withActive(tool, on)) } },
-            { change(group.keys.fold(grade) { next, key -> next.withValue(key, schema.defaultValue(key)) }) }) {
-            group.keys.forEach { key -> when (key) {
+            { change(keys.fold(grade) { next, key -> next.withValue(key, schema.defaultValue(key)) }) }) {
+            if (asShot != null && group.tool == "whiteBalance") { KelvinSliders(grade, asShot, change); return@GroupCard }
+            keys.forEach { key -> when (key) {
                 "hsl" -> ColorMixer(grade, change)
                 "colorGrading" -> ColorWheels(grade, change)
                 "colorCalibration" -> NestedSliders(key, grade, { signed }, change)
@@ -281,16 +281,26 @@ private val mixerColors = listOf("reds" to 0f, "oranges" to 30f, "yellows" to 55
     if (editable) Text("Tap to add a point. Double-tap a point to remove it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+@Composable private fun KelvinSliders(grade: RapidRawGrade, asShot: WhiteBalance, change: (RapidRawGrade) -> Unit) {
+    val current = WhiteBalance.of(grade, asShot)
+    GradeSlider("kelvin", current.temperature, ParameterRange(WhiteBalance.MIN_KELVIN, WhiteBalance.MAX_KELVIN, 10.0), default = asShot.temperature,
+        label = "Temperature", logarithmic = true) { change(grade.withWhiteBalance(current.copy(temperature = it), asShot)) }
+    GradeSlider("tint", current.tint, ParameterRange(-WhiteBalance.MAX_TINT, WhiteBalance.MAX_TINT, 1.0), default = asShot.tint) {
+        change(grade.withWhiteBalance(current.copy(tint = it), asShot)) }
+    Text("As shot: ${asShot.temperature.toInt()} K, tint ${kotlin.math.round(asShot.tint).toInt()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** One control: drag the track sideways, tap the number to type it, double-tap the name, the number or the track to reset it. */
 @Composable
 internal fun GradeSlider(key: String, value: Double, bounds: ParameterRange, accent: Color = MaterialTheme.colorScheme.primary, default: Double = 0.0,
-    label: String = controlLabel(key), change: (Double) -> Unit) {
+    label: String = controlLabel(key), logarithmic: Boolean = false, change: (Double) -> Unit) {
     var editing by remember { mutableStateOf(false) }
     val formatted = "%.${if (bounds.step < 1.0) 2 else 0}f".format(java.util.Locale.ROOT, value)
-    val display = when { key == "exposure" -> "$formatted EV"; bounds == degrees || bounds.max == 180.0 -> "$formatted°"; else -> formatted }
+    val display = when { key == "exposure" -> "$formatted EV"; key == "kelvin" -> "$formatted K"; bounds == degrees || bounds.max == 180.0 -> "$formatted°"; else -> formatted }
     val gesture = LocalRapidEditGesture.current
     val reset by rememberUpdatedState { change(default.coerceIn(bounds.min, bounds.max)) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(label, Modifier.weight(1f).onDoubleTap { reset() }.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
         Text(display, color = if (value == default) MaterialTheme.colorScheme.onSurfaceVariant else accent, style = MaterialTheme.typography.bodyMedium, modifier = Modifier
             .combinedClickable(role = Role.Button, onClickLabel = "Enter value", onClick = { editing = true }, onDoubleClick = { reset() })
             .padding(horizontal = 8.dp, vertical = 8.dp))
@@ -298,63 +308,22 @@ internal fun GradeSlider(key: String, value: Double, bounds: ParameterRange, acc
     val gradient = when {
         key == "hue" && bounds.min == -180.0 -> listOf(Color.Cyan, Color.Blue, Color.Magenta, Color.Red, Color.Yellow, Color.Green, Color.Cyan)
         key.endsWith("Hue") && bounds == degrees -> listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
-        key == "temperature" -> listOf(Color(0xFF589DE8), Color(0xFFF1B365))
+        key == "temperature" || key == "kelvin" -> listOf(Color(0xFF589DE8), Color(0xFFF1B365))
         key == "tint" -> listOf(Color(0xFF79BA87), Color(0xFFC88AB9))
         else -> null
     }
-    if (gradient != null) Spacer(Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(3.dp).background(Brush.horizontalGradient(gradient), MaterialTheme.shapes.small))
-    Slider(value = value.coerceIn(bounds.min, bounds.max).toFloat(),
-        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-        onValueChange = {
-            gesture.begin()
-            change((bounds.min + kotlin.math.round((it - bounds.min) / bounds.step) * bounds.step).coerceIn(bounds.min, bounds.max))
-        },
-        onValueChangeFinished = gesture.end,
-        valueRange = bounds.min.toFloat()..bounds.max.toFloat(),
-        modifier = Modifier.fillMaxWidth().height(36.dp).resetOnDoubleTap { reset() }.semantics { contentDescription = label })
+    // Colour temperature is even to the eye on a logarithmic scale.
+    fun place(v: Double): Float = (if (logarithmic) kotlin.math.ln(v / bounds.min) / kotlin.math.ln(bounds.max / bounds.min) else (v - bounds.min) / (bounds.max - bounds.min)).toFloat().coerceIn(0f, 1f)
+    fun valueAt(p: Float): Double = (if (logarithmic) bounds.min * Math.pow(bounds.max / bounds.min, p.toDouble()) else bounds.min + p * (bounds.max - bounds.min))
+        .let { bounds.min + kotlin.math.round((it - bounds.min) / bounds.step) * bounds.step }.coerceIn(bounds.min, bounds.max)
+    GradeTrack(place(value.coerceIn(bounds.min, bounds.max)), place(default.coerceIn(bounds.min, bounds.max)), accent, gradient, label, display,
+        begin = gesture.begin, end = gesture.end, reset = { reset() }) { change(valueAt(it)) }
     if (editing) {
         var input by remember { mutableStateOf(formatted) }
         val parsed = input.replace(',', '.').toDoubleOrNull()?.takeIf { it in bounds.min..bounds.max }
         AlertDialog(onDismissRequest = { editing = false }, title = { Text(label) },
-            text = { OutlinedTextField(input, { input = it }, singleLine = true, label = { Text("${bounds.min} to ${bounds.max}") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)) },
+            text = { OutlinedTextField(input, { input = it }, singleLine = true, label = { Text("${bounds.min.toInt()} to ${bounds.max.toInt()}") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)) },
             confirmButton = { TextButton(enabled = parsed != null, onClick = { parsed?.let(change); editing = false }) { Text("Apply") } },
             dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancel") } })
-    }
-}
-
-// Observe Initial so Material Slider can keep its own drag handling and accessibility.
-private fun Modifier.resetOnDoubleTap(reset: () -> Unit): Modifier = composed {
-    val latestReset by rememberUpdatedState(reset)
-    pointerInput(Unit) {
-        var previousTime: Long? = null
-        var previousPosition = Offset.Zero
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            val closeToFirst = previousTime?.let {
-                down.uptimeMillis - it in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
-                    (down.position - previousPosition).getDistance() <= viewConfiguration.touchSlop * 2
-            } == true
-            previousTime = null
-            var tap = true
-            do {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-                tap = tap && event.changes.size == 1 &&
-                    (pointer.position - down.position).getDistance() <= viewConfiguration.touchSlop
-                if (!pointer.pressed) {
-                    if (tap && pointer.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
-                        if (closeToFirst) {
-                            pointer.consume()
-                            awaitPointerEvent(PointerEventPass.Final)
-                            latestReset()
-                        } else {
-                            previousTime = pointer.uptimeMillis
-                            previousPosition = pointer.position
-                        }
-                    }
-                    break
-                }
-            } while (tap)
-        }
     }
 }
