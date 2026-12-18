@@ -2578,6 +2578,7 @@ fn crs_lut_encode(c: vec3<f32>) -> vec3<f32> {
 }
 
 fn display_transform(c: vec3<f32>) -> vec3<f32> {
+    if (adjustments.global._pad_end2 == 3.0) { return srgb_display_to_working(linear_to_srgb(c)); }
     if (adjustments.global._pad_end2 == 1.0) { return srgb_display_to_working(crs_filament_agx(WORKING_TO_SRGB * c)); }
     if (adjustments.global._pad_end2 == 2.0) { return srgb_display_to_working(crs_aces2(WORKING_TO_SRGB * c)); }
     if (has_feature(F_AGX) && adjustments.global.tonemapper_mode == 1u) {

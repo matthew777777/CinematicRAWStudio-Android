@@ -132,9 +132,12 @@ pub struct SurfaceState {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     desired: (u32, u32),
-    pipeline: wgpu::RenderPipeline,
-    bind_layout: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
+    // Created lazily on the render thread (shader compile must not stall the UI thread).
+    pipeline: Option<wgpu::RenderPipeline>,
+    bind_layout: Option<wgpu::BindGroupLayout>,
+    uniforms: Option<wgpu::Buffer>,
+    lut: Option<wgpu::Texture>,
+    lut_sampler: Option<wgpu::Sampler>,
     swap_rb: bool,
     linearize: bool,
     window: *mut std::ffi::c_void,
@@ -157,6 +160,8 @@ const BLIT_SHADER: &str = r#"
 struct Uniforms { fit: vec4<f32>, flags: vec4<f32>, row0: vec4<f32>, row1: vec4<f32> }
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> u: Uniforms;
+@group(0) @binding(2) var lut_sampler: sampler;
+@group(0) @binding(3) var lut: texture_3d<f32>;
 struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
     var v = vec2<f32>(-1.0, -1.0);
@@ -170,6 +175,9 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 fn lin(c: f32) -> f32 {
     return select(c / 12.92, pow((c + 0.055) / 1.055, 2.4), c > 0.04045);
 }
+fn blit_enc(c: f32) -> f32 {
+    return select(c * 12.92, pow(max(c, 0.0), 1.0 / 2.4) * 1.055 - 0.055, c > 0.0031308);
+}
 @fragment fn fs(in: VOut) -> @location(0) vec4<f32> {
     let uv = (in.uv - u.fit.xy) / u.fit.zw;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
@@ -179,16 +187,39 @@ fn lin(c: f32) -> f32 {
     let dims = textureDimensions(src);
     let c = textureLoad(src, min(vec2<i32>(st * vec2<f32>(dims)), vec2<i32>(dims) - 1), 0);
     var col = c.rgb;
-    if (u.flags.y > 0.5) { col = vec3<f32>(lin(col.r), lin(col.g), lin(col.b)); }
+    if (u.flags.z > 1.5) {
+        // ACES 2.0 via the preview LUT (generated once with the exact math):
+        // cube-law domain linear_srgb in [0,16] -> trilinear sample, already encoded.
+        let enc = CRS_WORKING_TO_SRGB * c.rgb;
+        let linear_srgb = vec3<f32>(lin(enc.r), lin(enc.g), lin(enc.b));
+        let uv3 = pow(clamp(linear_srgb / 16.0, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 3.0));
+        col = textureSample(lut, lut_sampler, uv3).rgb;
+    } else if (u.flags.z > 0.5) {
+        // AgX deferred to this blit (pad 3 passthrough in the main shader):
+        // input is sRGB-encoded values in working primaries of linear graded
+        // color; recover linear sRGB, apply the exact transform, re-encode.
+        let enc = CRS_WORKING_TO_SRGB * c.rgb;
+        let linear_srgb = vec3<f32>(lin(enc.r), lin(enc.g), lin(enc.b));
+        let t = crs_filament_agx(linear_srgb);
+        col = vec3<f32>(blit_enc(t.r), blit_enc(t.g), blit_enc(t.b));
+    } else if (u.flags.y > 0.5) { col = vec3<f32>(lin(col.r), lin(col.g), lin(col.b)); }
     if (u.flags.x > 0.5) { col = vec3<f32>(col.b, col.g, col.r); }
     return vec4<f32>(col, c.a);
 }
 "#;
 
+fn blit_shader_source() -> String {
+    let m = crate::color_space::working_to_srgb();
+    format!("{}\nconst CRS_WORKING_TO_SRGB: mat3x3<f32> = mat3x3<f32>(vec3<f32>({:.9},{:.9},{:.9}), vec3<f32>({:.9},{:.9},{:.9}), vec3<f32>({:.9},{:.9},{:.9}));\n{}",
+        include_str!("generated/output_transforms.wgsl"),
+        m.x_axis.x, m.x_axis.y, m.x_axis.z, m.y_axis.x, m.y_axis.y, m.y_axis.z, m.z_axis.x, m.z_axis.y, m.z_axis.z,
+        BLIT_SHADER)
+}
+
 fn make_blit(context: &GpuContext, format: wgpu::TextureFormat) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout, wgpu::Buffer) {
     let device = &context.device;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Surface blit"), source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()) });
+        label: Some("Surface blit"), source: wgpu::ShaderSource::Wgsl(blit_shader_source().into()) });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Surface blit layout"),
         entries: &[
@@ -210,6 +241,41 @@ fn make_blit(context: &GpuContext, format: wgpu::TextureFormat) -> (wgpu::Render
     let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Surface blit uniforms"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     (pipeline, layout, uniforms)
+}
+
+/// Bakes exact ACES 2.0 into a 33^3 preview LUT (cube-law domain over linear
+/// sRGB [0,16]) with one small dispatch. Surface playback samples this
+/// instead of evaluating the full transform per pixel; paused/export paths
+/// keep the exact in-shader math.
+fn generate_aces_lut(context: &GpuContext) -> wgpu::Texture {
+    let device = &context.device;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ACES preview LUT"),
+        size: wgpu::Extent3d { width: 33, height: 33, depth_or_array_layers: 33 },
+        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] });
+    let source = format!("{}\n@group(0) @binding(0) var out_lut: texture_storage_3d<rgba16float, write>;\n@compute @workgroup_size(4, 4, 4)\nfn gen(@builtin(global_invocation_id) id: vec3<u32>) {{\n    if (id.x > 32u || id.y > 32u || id.z > 32u) {{ return; }}\n    let u = vec3<f32>(id) / 32.0;\n    let linear_srgb = u * u * u * 16.0;\n    let c = crs_aces2(linear_srgb);\n    textureStore(out_lut, vec3<i32>(id), vec4<f32>(c, 1.0));\n}}\n",
+        include_str!("generated/output_transforms.wgsl"));
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ACES LUT generation"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ACES LUT layout"),
+        entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D3 }, count: None }] });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ACES LUT pipeline layout"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("ACES LUT generation"), layout: Some(&pipeline_layout), module: &module,
+        entry_point: Some("gen"), compilation_options: Default::default(), cache: pipeline_cache() });
+    let view = texture.create_view(&Default::default());
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ACES LUT bindings"), layout: &layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }] });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    { let mut pass = encoder.begin_compute_pass(&Default::default()); pass.set_pipeline(&pipeline); pass.set_bind_group(0, &group, &[]); pass.dispatch_workgroups(9, 9, 9); }
+    context.queue.submit(Some(encoder.finish()));
+    texture
 }
 
 impl RapidRenderer {
@@ -431,11 +497,10 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             wgpu::PresentMode::Mailbox
         } else { *caps.present_modes.first().ok_or("Surface has no present modes")? };
-        let (pipeline, bind_layout, uniforms) = make_blit(&self.context, format);
         let config = wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format,
             width: 1, height: 1, desired_maximum_frame_latency: 2, present_mode,
             alpha_mode: wgpu::CompositeAlphaMode::Auto, view_formats: vec![] };
-        *guard = Some(SurfaceState { surface, config, desired: (0, 0), pipeline, bind_layout, uniforms, swap_rb, linearize, window });
+        *guard = Some(SurfaceState { surface, config, desired: (0, 0), pipeline: None, bind_layout: None, uniforms: None, lut: None, lut_sampler: None, swap_rb, linearize, window });
         Ok(())
     }
     pub fn detach_surface(&self) {
@@ -467,35 +532,61 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
             state.config.width = state.desired.0; state.config.height = state.desired.1;
             state.surface.configure(&self.context.device, &state.config);
         }
+        // AgX (pad 1) and ACES 2.0 (pad 2) are deferred to the blit: the main
+        // kernel outputs linear via pad 3 passthrough, avoiding both
+        // transforms' register pressure. Paused/Bitmap/export paths keep the
+        // exact in-shader transform (pad 0/1/2 unchanged there).
+        let mut parameters = parameters;
+        let blit_mode = match mode {
+            1 | 2 => { parameters.set_crs_output(3)?; mode as f32 }
+            _ => 0.0f32,
+        };
+        if state.pipeline.is_none() {
+            let (pipeline, bind_layout, uniforms) = make_blit(&self.context, state.config.format);
+            state.pipeline = Some(pipeline); state.bind_layout = Some(bind_layout); state.uniforms = Some(uniforms);
+            state.lut = Some(generate_aces_lut(&self.context));
+            state.lut_sampler = Some(self.context.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("ACES LUT sampler"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear,
+                address_mode_u: wgpu::AddressMode::ClampToEdge, address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge, ..Default::default() }));
+        }
         let input = self.input.as_ref().ok_or("No source frame")?;
         let frame = self.processor.render_frame_gpu(input, RenderRequest { adjustments: parameters,
             mask_bitmaps: &self.resources.masks, mask_cache_key: Some(self.resources.mask_revision),
             lut: self.resources.lut.clone(), roi: None, hsl_probe: false }, self.range_pass().as_deref())?;
-        let acquired = match state.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                state.surface.configure(&self.context.device, &state.config);
-                match state.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-                    _ => return Ok(false),
+        // Acquire with brief retries: a Timeout here just means the previous
+        // present has not reached vsync yet — waiting a few ms for the next
+        // slot is far cheaper than the caller's Bitmap fallback render.
+        let mut acquired = None;
+        for _ in 0..10 {
+            match state.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => { acquired = Some(texture); break }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    state.surface.configure(&self.context.device, &state.config);
                 }
+                wgpu::CurrentSurfaceTexture::Timeout => std::thread::sleep(std::time::Duration::from_millis(2)),
+                _ => return Ok(false),
             }
-            _ => return Ok(false),
-        };
+        }
+        let Some(acquired) = acquired else { return Ok(false) };
         let src_aspect = framing[6];
         let dst_aspect = state.config.width as f32 / state.config.height as f32;
         let (fit_w, fit_h) = if src_aspect > dst_aspect { (1.0f32, dst_aspect / src_aspect) } else { (src_aspect / dst_aspect, 1.0f32) };
         let uniforms: [f32; 16] = [(1.0 - fit_w) / 2.0, (1.0 - fit_h) / 2.0, fit_w, fit_h,
-            if state.swap_rb { 1.0 } else { 0.0 }, if state.linearize { 1.0 } else { 0.0 }, 0.0, 0.0,
+            if state.swap_rb { 1.0 } else { 0.0 }, if state.linearize { 1.0 } else { 0.0 }, blit_mode, 0.0,
             framing[0], framing[1], framing[2], 0.0, framing[3], framing[4], framing[5], 0.0];
-        self.context.queue.write_buffer(&state.uniforms, 0, bytemuck::cast_slice(&uniforms));
+        let blit_uniforms = state.uniforms.as_ref().expect("blit uniforms");
+        self.context.queue.write_buffer(blit_uniforms, 0, bytemuck::cast_slice(&uniforms));
         let view = acquired.texture.create_view(&Default::default());
         let src_view = frame.working_texture.create_view(&Default::default());
+        let lut_view = state.lut.as_ref().expect("ACES LUT").create_view(&Default::default());
         let group = self.context.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Surface blit bindings"), layout: &state.bind_layout,
+            label: Some("Surface blit bindings"), layout: state.bind_layout.as_ref().expect("blit layout"),
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: state.uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: blit_uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(state.lut_sampler.as_ref().expect("LUT sampler")) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lut_view) },
             ]});
         let mut encoder = self.context.device.create_command_encoder(&Default::default());
         {
@@ -678,19 +769,19 @@ pub unsafe extern "C" fn crs_rapidraw_set_surface_size(renderer:*mut RapidRender
 }
 /// 1 = presented, 0 = no usable surface now (fall back to Bitmap), -1 = error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_render_surface(renderer:*const RapidRenderer,parameters:*const u8,length:usize,framing:*const f32)->i32 {
+pub unsafe extern "C" fn crs_rapidraw_render_surface(renderer:*const RapidRenderer,parameters:*const u8,length:usize,framing:*const f32,mode:u32)->i32 { guarded(-1, || {
     if renderer.is_null()||parameters.is_null()||framing.is_null()||length!=std::mem::size_of::<AllAdjustments>() {return fail("Invalid surface render buffers".into());}
     let parameters=bytemuck::pod_read_unaligned(unsafe{std::slice::from_raw_parts(parameters,length)});
     let framing:[f32;7]=unsafe{std::ptr::read_unaligned(framing as *const [f32;7])};
-    match unsafe{&*renderer}.render_surface(parameters,&framing) {Ok(true)=>1,Ok(false)=>0,Err(error)=>fail(error)}
-}
+    match unsafe{&*renderer}.render_surface(parameters,&framing,mode) {Ok(true)=>1,Ok(false)=>0,Err(error)=>fail(error)}
+}) }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_render_p010(renderer:*const RapidRenderer,parameters:*const u8,length:usize,width:u32,height:u32,framing:*const f32,output:*mut u8,capacity:usize)->i32 {
+pub unsafe extern "C" fn crs_rapidraw_render_p010(renderer:*const RapidRenderer,parameters:*const u8,length:usize,width:u32,height:u32,framing:*const f32,output:*mut u8,capacity:usize)->i32 { guarded(-1, || {
     if renderer.is_null()||parameters.is_null()||output.is_null()||framing.is_null()||length!=std::mem::size_of::<AllAdjustments>() {return fail("Invalid P010 render buffers".into());}
     let framing:[f32;8]=unsafe{std::ptr::read_unaligned(framing as *const [f32;8])};
     let Some(required)=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(3)) else {return fail("P010 output size overflow".into());};
     if capacity<required {return fail("P010 buffer too small".into());}
     let parameters=bytemuck::pod_read_unaligned(unsafe{std::slice::from_raw_parts(parameters,length)});
     match unsafe{&*renderer}.render_p010(parameters,width,height,&framing) {Ok(bytes)=>{unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),output,bytes.len());}0},Err(error)=>fail(error)}
-}
+}) }

@@ -12,9 +12,9 @@ from rapidraw_port import NOTICE, commit, drop, read, remap, replace, section, u
 SELECTORS = '''
 // CRS adapters in padding words that upstream leaves at zero. Zero is upstream.
 impl AllAdjustments {
-    /// 0 RapidRAW, 1 Filament AgX, 2 ACES 2.0.
+    /// 0 RapidRAW, 1 Filament AgX, 2 ACES 2.0, 3 linear passthrough (surface blit applies 1/2).
     pub fn set_crs_output(&mut self, mode: u32) -> Result<(), &'static str> {
-        if mode > 2 { return Err("Unknown CRS output transform"); }
+        if mode > 3 { return Err("Unknown CRS output transform"); }
         self.global._pad_end2 = mode as f32;
         Ok(())
     }
