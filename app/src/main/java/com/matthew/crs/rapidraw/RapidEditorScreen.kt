@@ -24,6 +24,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import com.matthew.crs.FpsCounter
 import com.matthew.crs.PreviewScopes
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -217,11 +218,12 @@ import kotlinx.coroutines.*
                             }
                             val shown=player?.frame ?: chart
                             if (player?.surfaceActive != true || player?.playing != true) {
-                                shown?.let { Image(it.asImageBitmap(),"Graded frame",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
+                                shown?.let { Image(it.asImageBitmap(),"Graded Frame",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
                             }
                             if(shown!=null && asset!=null && tools.section==RapidSection.Masks && player?.playing==false) RapidMaskCanvas(tools,grade,asset.width,asset.height,shown.width,shown.height,::change)
                             if(shown!=null && asset!=null && tools.section==RapidSection.Crop && player?.playing==false) RapidCropCanvas(grade,asset.width,asset.height,shown.width,shown.height,::change)
                             PreviewScopes { player?.frame ?: chart }
+                            FpsCounter(player)
                             if(shown==null && error==null) CircularProgressIndicator()
                         }
                         (error ?: player?.error)?.let { Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp)) }

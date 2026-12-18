@@ -47,6 +47,19 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
     var frame by mutableStateOf<Bitmap?>(null); private set
     /** True while playback presents through the SurfaceView (prototype flag). */
     var surfaceActive by mutableStateOf(false); private set
+    /** Presented frames in the last second (debug counter, play loop only). */
+    var presentedFps by mutableDoubleStateOf(0.0); private set
+    private val presentStamps = ArrayDeque<Long>()
+    private var lastFpsUpdateNs = 0L
+    private fun pruneFps(nowNs: Long) {
+        while (presentStamps.isNotEmpty() && nowNs - presentStamps.first() > 1_000_000_000L) presentStamps.removeFirst()
+        presentedFps = presentStamps.size.toDouble()
+        lastFpsUpdateNs = nowNs
+    }
+    private fun notePresented(nowNs: Long) {
+        presentStamps.addLast(nowNs)
+        if (nowNs - lastFpsUpdateNs > 250_000_000L) pruneFps(nowNs)
+    }
     fun attachSurface(surface: android.view.Surface) { renderer.attachSurface(surface) }
     fun detachSurface() { renderer.detachSurface(); surfaceActive = false }
     fun surfaceSize(width: Int, height: Int) { renderer.setSurfaceSize(width, height) }
@@ -129,6 +142,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                             if (generation.get() != token) break
                             surfaceActive = true; index = due; last = due; busy = false
                             asShot = renderer.asShot
+                            notePresented(System.nanoTime())
                             // Periodically also render a Bitmap so scopes (which
                             // read pixels) track the surface playback at ~2 Hz.
                             // It is not displayed while the surface is presenting.
@@ -142,8 +156,13 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                             if (generation.get() != token) break
                             frame = rendered; index = due; last = due; busy = false
                             asShot = renderer.asShot
+                            notePresented(System.nanoTime())
                         }
-                    } else Thread.sleep(2)
+                    } else {
+                        val nowNs = System.nanoTime()
+                        if (nowNs - lastFpsUpdateNs > 250_000_000L) pruneFps(nowNs)
+                        Thread.sleep(2)
+                    }
                 }
             } catch (failure: Exception) { if (generation.get() == token) error = failure.message ?: "Sequence playback failed" }
             finally {

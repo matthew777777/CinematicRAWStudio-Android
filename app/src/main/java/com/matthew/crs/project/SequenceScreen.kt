@@ -201,9 +201,10 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                             Box(Modifier.fillMaxSize().padding(4.dp)) { CompositionLocalProvider(LocalRapidEditGesture provides remember(s) { RapidEditGesture(s::beginGesture, s::endGesture) }) { RapidMaskCanvas(grading, gradedValue, asset.width, asset.height, bitmap.width, bitmap.height) { setGrade(graded.id, it) } } }
                         }
                         if (p.clips.isNotEmpty()) PreviewScopes { s.player.frame }
+                        FpsCounter(s.player)
                         if (p.clips.isEmpty()) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.VideoLibrary, null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Add takes to start your sequence", Modifier.padding(12.dp))
+                            Text("Add captures to start your sequence", Modifier.padding(12.dp))
                         }
                         if (s.importing) Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)) {
                             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(20.dp)); Spacer(Modifier.width(12.dp)); Text("Importing media…") }

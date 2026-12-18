@@ -3,7 +3,10 @@ package com.matthew.crs
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.matthew.crs.project.SequencePlayer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material3.*
@@ -23,8 +26,20 @@ import kotlinx.coroutines.withContext
 import kotlin.math.ln1p
 import kotlin.math.sqrt
 
+/** Presented-fps debug badge (shown only with PipelineTiming enabled). */
+@Composable
+internal fun BoxScope.FpsCounter(player: SequencePlayer?) {
+    if (!PipelineTiming.enabled) return
+    Text("%.0f fps".format(player?.presentedFps ?: 0.0),
+        Modifier.align(Alignment.TopStart).padding(8.dp)
+            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        color = Color.White, style = MaterialTheme.typography.labelSmall,
+        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+}
+
 private enum class ScopeMode(val label: String) {
-    Off("Off"), Histogram("RGB histogram"), Waveform("Luma waveform")
+    Off("Off"), Histogram("RGB Histogram"), Waveform("Luma Waveform")
 }
 
 private const val Columns = 160
@@ -80,7 +95,7 @@ internal fun BoxScope.PreviewScopes(frame: () -> Bitmap?) {
     val latestFrame by rememberUpdatedState(frame)
     Box(Modifier.align(Alignment.TopEnd)) {
         IconButton(onClick = { menu = true }) {
-            Icon(Icons.Default.Analytics, "Video scopes", tint = if (mode == ScopeMode.Off) Color.White
+            Icon(Icons.Default.Analytics, "Video Scopes", tint = if (mode == ScopeMode.Off) Color.White
                 else MaterialTheme.colorScheme.primary)
         }
         DropdownMenu(menu, onDismissRequest = { menu = false }) {
