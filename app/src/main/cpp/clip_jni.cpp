@@ -120,7 +120,8 @@ void binHalf(const craw::tools::RawFrame& raw, bool shaded, uint16_t* dst, unsig
     std::vector<float> cw(OW / 2);
     for (uint32_t q = 0; q < OW / 2; ++q) axis((q * S + S / 2.0) / W, std::max(cols, 1), cx0[q], cx1[q], cw[q]);
     auto work = [&](uint32_t y0, uint32_t y1) {
-        std::vector<float> rowGain(shaded ? size_t(cols) * 4 : 0);
+        thread_local std::vector<float> rowGain;
+        rowGain.assign(shaded ? size_t(cols) * 4 : 0, 0.f);
         for (uint32_t oy = y0; oy < y1; ++oy) {
             const uint32_t py = oy & 1, by = (oy >> 1) * S + py;
             if (shaded) {
@@ -294,13 +295,20 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
         const auto c0 = std::chrono::steady_clock::now();
         // Read the compressed frame ahead in one request instead of a page
         // fault per 4 KB (content-provider files are served through FUSE).
+        const auto rec = p->clip.reader().frame(static_cast<size_t>(index));
         {
-            const auto rec = p->clip.reader().frame(static_cast<size_t>(index));
             static const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
             const uintptr_t a = reinterpret_cast<uintptr_t>(rec.payload) & ~(page - 1);
             madvise(reinterpret_cast<void*>(a), reinterpret_cast<uintptr_t>(rec.payload) + rec.payloadSize - a, MADV_WILLNEED);
         }
-        auto raw = p->clip.frameRaw(static_cast<size_t>(index), threads);
+        // Metadata (header + JSON) and samples separately, so the sample
+        // buffer can be reused between frames on this thread: frameRaw's
+        // fresh 16 MB vector per frame is mmap'd and faulted in every time.
+        // decodeFrame verifies the frame CRC exactly as frameRaw does.
+        auto raw = p->clip.frameMeta(static_cast<size_t>(index));
+        thread_local std::vector<uint16_t> buf;
+        craw::decodeFrame(rec.payload, rec.payloadSize, buf, threads);
+        raw.pixels.swap(buf);
         crs::fixHotPixels(raw.pixels, raw.width, raw.height, false, raw.hotPixels);
         const auto decodedAt = std::chrono::steady_clock::now();
         const auto c1 = std::chrono::steady_clock::now();
@@ -325,6 +333,7 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
             std::memcpy(dst, raw.pixels.data(), bytes);
         }
         AHardwareBuffer_unlock(hb, nullptr);
+        raw.pixels.swap(buf);  // keep the buffer (and its capacity) for reuse
         const auto copiedAt = std::chrono::steady_clock::now();
         static int logged = 0;
         if (logged++ % 15 == 0)

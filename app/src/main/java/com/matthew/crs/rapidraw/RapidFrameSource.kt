@@ -47,38 +47,49 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
         }
         slot.frameIndex=index
     }
-    private fun pickSlot(exclude: Int): Slot {
-        // Eviction order: empty slots, then already-passed frames, then the
-        // oldest frame — never a ready future slot the renderer needs next,
-        // and never the slot currently being decoded or last uploaded.
-        val usable = slots.filter { it!==decoding && it.frameIndex!=exclude }
+    private fun pickSlot(exclude: Int, protectFuture: Boolean): Slot? {
+        // Eviction order: empty slots, then already-passed frames, then
+        // stale frames beyond the newest request. Ready banked frames
+        // (lastFrame < frameIndex < exclude, i.e. due+1/due+2) are the
+        // renderer's next frames: the producer never evicts them (it skips
+        // the decode instead); upload evicts the farthest banked frame when
+        // it must decode the current frame now. Never the slot being
+        // decoded or the last uploaded one.
+        val usable = slots.filter { it!==decoding && it.frameIndex!=exclude && it.frameIndex!=lastFrame }
         return usable.firstOrNull { it.frameIndex<0 }
-            ?: usable.firstOrNull { it.frameIndex!=lastFrame && it.frameIndex in 0 until exclude }
-            ?: usable.minByOrNull { if (it.frameIndex==lastFrame) Int.MAX_VALUE else it.frameIndex }
-            ?: slots.first { it.frameIndex!=exclude }
+            ?: usable.firstOrNull { it.frameIndex in 0 until lastFrame }
+            ?: usable.firstOrNull { it.frameIndex>exclude }
+            ?: if (protectFuture) null else usable.maxByOrNull { it.frameIndex }
+            ?: slots.firstOrNull { it.frameIndex!=exclude }
+            ?: slots.firstOrNull()
     }
     /** Decode [index] into a free slot if not already resident. Producer-thread safe. */
     fun decodeAhead(index: Int) {
         if(index !in 0 until info.frames) return
         val slot=synchronized(this) {
             if(closedFlag || lastFrame==index || slots.any { it.frameIndex==index }) return
+            val picked=pickSlot(index,protectFuture=true) ?: return
             activeDecodes++
-            pickSlot(index)
+            // Publish the in-flight decode inside the monitor: upload() (also
+            // synchronized on this) must see it and wait on the slot instead
+            // of starting a second decode of the same frame in another slot.
+            picked.also { decoding=it; decodingIndex=index }
         }
         try {
             if(!slot.lock.tryLock()) return
-            decoding=slot; decodingIndex=index
             try {
                 // Producer on big cores only (4): all-core decode drags on little
-                // cores and contends with the render thread (measured on device).
+                // cores and contends with the render thread (6 measured slower).
                 val threads=minOf(4,Runtime.getRuntime().availableProcessors())
                 if(slot.frameIndex!=index) decodeInto(slot,index,threads)
             } finally {
-                decoding=null; decodingIndex=-1
                 slot.lock.unlock()
             }
         } finally {
-            synchronized(this) { activeDecodes--; (this as java.lang.Object).notifyAll() }
+            synchronized(this) {
+                if(decoding===slot) { decoding=null; decodingIndex=-1 }
+                activeDecodes--; (this as java.lang.Object).notifyAll()
+            }
         }
     }
     @Synchronized fun upload(index: Int,compute: RapidComputeSession): RapidSourceMetadata {
@@ -88,14 +99,18 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
         // decode of this frame instead of duplicating it on this thread.
         val ready=slots.firstOrNull { it.frameIndex==index }
         val slot: Slot = ready
-            ?: ((if(decodingIndex==index) decoding else null) ?: pickSlot(index))
+            ?: ((if(decodingIndex==index) decoding else null) ?: pickSlot(index,protectFuture=false) ?: slots.first())
         val a=matrices.second.map { it.toFloat() }.toFloatArray()
         val d65=matrices.first.map { it.toFloat() }.toFloatArray()
         val lockStart=System.nanoTime()
         slot.lock.lock()
         PipelineTiming.record("preview.slot_wait",System.nanoTime()-lockStart)
         val metadata=try {
-            if(slot.frameIndex!=index) decodeInto(slot,index)
+            // Proxy fallback decode uses the producer's 4 threads, not all
+            // cores: with a producer decode running, hardware_concurrency
+            // threads here oversubscribe the big cluster and slow both.
+            // Full-size (export) keeps every core; nothing else runs.
+            if(slot.frameIndex!=index) decodeInto(slot,index,if(span==0) 0 else minOf(4,Runtime.getRuntime().availableProcessors()))
             PipelineTiming.measure("preview.upload_gpu") {
                 if(info.rgb) {
                     compute.uploadCameraFrame(slot.buffer,a,d65,slot.neutral!!)
@@ -133,15 +148,18 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
             val slots=mutableListOf<Slot>()
             try {
                 // Proxy binning span: smallest same-colour block keeping the
-                // long edge at most 960px, so grading runs on far fewer pixels
+                // long edge at most 768px, so grading runs on far fewer pixels
                 // (the monitor caps at 1280; preview trades softness for frame
                 // rate, stills keep full coordinate mapping via the scale).
                 // 0 = full size (single slot, no prefetch).
-                val span=if(!proxy) 0 else listOf(4,6,8,10,12,16,20).firstOrNull { maxOf(clip.info.width,clip.info.height)/it*2<=960 } ?: 20
+                val span=if(!proxy) 0 else listOf(4,6,8,10,12,16,20).firstOrNull { maxOf(clip.info.width,clip.info.height)/it*2<=768 } ?: 20
                 val width=if(span==0) clip.info.width and -2 else clip.info.width/span*2
                 val height=if(span==0) clip.info.height and -2 else clip.info.height/span*2
                 require(width>0 && height>0)
-                val count=if(span==0) 1 else 3
+                // Proxy ring: last uploaded + next ready + one banked ahead
+                // + one being decoded, so decode/grade spikes are absorbed
+                // instead of stalling the next presentation.
+                val count=if(span==0) 1 else 4
                 repeat(count) {
                     val buffer=if(!clip.info.rgb) {
                         // BLOB width is in bytes: exactly the decoded output size.

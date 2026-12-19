@@ -64,6 +64,8 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
     fun detachSurface() { renderer.detachSurface(); surfaceActive = false }
     fun surfaceSize(width: Int, height: Int) { renderer.setSurfaceSize(width, height) }
     var index by mutableLongStateOf(0); private set
+    /** Playback ran to the end of the take and stopped there. */
+    @Volatile private var endedAtTail = false
     var playing by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
     var busy by mutableStateOf(false); private set
@@ -104,7 +106,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
         pause()
         val project = current; val shown = view
         val target = requested.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
-        index = target; busy = true; error = null
+        index = target; busy = true; error = null; endedAtTail = false
         val token = generation.incrementAndGet()
         schedulePreview {
             if (generation.get() != token || closed) return@schedulePreview
@@ -119,7 +121,9 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
         if (ExportQueue.running) { error = "Playback is paused while an export uses the RAW pipeline"; return }
         if (closed || playing || current.frameCount == 0L) return
         val project = current; val shown = view
-        val start = if (index >= project.frameCount - 1) 0L else index
+        // Reaching the end (or sitting on the last frame) restarts from the top.
+        val start = if (endedAtTail || index >= project.frameCount - 1) 0L else index
+        endedAtTail = false
         val token = generation.incrementAndGet()
         playing = true; error = null
         schedulePreview {
@@ -132,10 +136,13 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                 while (!closed && generation.get() == token) {
                     audio.failure?.let { throw IllegalStateException(it) }
                     val time = audio.positionUs
-                    if (time >= project.durationUs) break
+                    if (time >= project.durationUs) { endedAtTail = true; break }
                     val due = project.rate.frame(time).coerceAtMost(project.frameCount - 1)
                     if (due != last) {
                         renderer.noteDue(project, due)
+                        // Decode one ahead and bank a second: the mailbox
+                        // drops stale requests, and banked slots are never
+                        // evicted by the producer (see RapidFrameSource).
                         renderer.prefetch(project, due + 1)
                         renderer.prefetch(project, due + 2)
                         if (com.matthew.crs.rapidraw.SurfacePreview.enabled && renderer.renderSurface(project, due, shown)) {
@@ -144,9 +151,12 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                             asShot = renderer.asShot
                             notePresented(System.nanoTime())
                             // Periodically also render a Bitmap so scopes (which
-                            // read pixels) track the surface playback at ~2 Hz.
-                            // It is not displayed while the surface is presenting.
-                            if (++surfaced % 15 == 0) {
+                            // read pixels) track the surface playback. The
+                            // readback hitch (~15 ms) must stay rare or it
+                            // breaks the 33 ms frame budget every time, so
+                            // every ~3 s: paused/seek renders refresh scopes
+                            // immediately anyway.
+                            if (++surfaced % 90 == 0) {
                                 runCatching { renderer.render(project, due, shown, cacheable = false) }
                                     .onSuccess { if (generation.get() == token) frame = it }
                             }

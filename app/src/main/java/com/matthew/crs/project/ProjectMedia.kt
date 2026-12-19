@@ -145,7 +145,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     }
     private fun prefetchNext(project: SequenceProject, frame: Long, sample: VideoSample) {
         val src = source ?: return
-        for (ahead in 1..2) {
+        for (ahead in 1..1) {
             val next = SequenceSchedule(project).videoAt(project.rate.time(frame + ahead)) ?: return
             if (next.asset.id != sample.asset.id || next.sourceFrame != sample.sourceFrame + ahead) return
             scheduleDecode(src, next.sourceFrame)
