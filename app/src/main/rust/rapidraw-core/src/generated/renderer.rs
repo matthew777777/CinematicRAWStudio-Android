@@ -1623,6 +1623,10 @@ impl GpuProcessor {
         if let Some((_, entry)) = key.and_then(|key| cache.iter().find(|(k, _)| *k == key)) {
             return Ok(Some(Arc::clone(entry)));
         }
+        // CRS: a driver that refuses noise reduction's pipelines loses the device; then it is left out.
+        if !crate::render::denoise_supported() {
+            return Ok(None);
+        }
         let profile = self.noise_profile(input)?;
         if !profile.usable() {
             return Ok(None);

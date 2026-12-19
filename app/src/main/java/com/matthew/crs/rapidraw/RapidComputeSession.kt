@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.matthew.crs.rapidraw
 import android.graphics.Bitmap
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.hardware.HardwareBuffer
 import java.io.Closeable
 import java.nio.ByteBuffer
@@ -70,7 +72,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
     @Synchronized fun render(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null): Bitmap {
         val packed=parameters(grade,metadata,overlay)
         val bitmap=Bitmap.createBitmap(outputWidth,outputHeight,Bitmap.Config.ARGB_8888)
-        try { nativeRender(handle,packed,bitmap) } catch(failure: Throwable) { bitmap.recycle(); throw failure }; return bitmap
+        try { nativeRender(handle,packed,bitmap) } catch(failure: Throwable) { bitmap.recycle(); throw failure } finally { noteDenoise() }; return bitmap
     }
     /** Reference colour for a colour or luminance mask at a pixel of the uploaded frame. */
     @Synchronized fun pick(x: Int,y: Int): FloatArray { check(handle!=0L); return nativePick(handle,x,y) }
@@ -88,7 +90,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         val packed=parameters(grade,metadata,overlay)
         val f=framing ?: floatArrayOf(1f,0f,0f,0f,1f,0f,width.toFloat()/height)
         require(f.size==7)
-        return nativeRenderSurface(handle,packed,f)==1
+        try { return nativeRenderSurface(handle,packed,f,grade.output.ordinal)==1 } finally { noteDenoise() }
     }
     /** [framing] as for [renderSurface]; [hdr] writes HLG / BT.2020 instead of BT.709 SDR. */
     @Synchronized fun writeP010(grade: RapidRawGrade,metadata: RapidSourceMetadata,image: android.media.Image,outputWidth: Int,outputHeight: Int,
@@ -121,6 +123,10 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
     }
     @Synchronized override fun close() { if(handle!=0L) { nativeClose(handle); handle=0 } }
     companion object {
+        /** Why noise reduction is off on this phone's GPU; null while it works. Known after the first render that asks for it. */
+        var denoiseProblem by androidx.compose.runtime.mutableStateOf<String?>(null); private set
+        private fun noteDenoise() { val problem=nativeDenoiseProblem().ifEmpty { null }; if(problem!=denoiseProblem) denoiseProblem=problem }
+        @JvmStatic private external fun nativeDenoiseProblem(): String
         init { System.loadLibrary("rapidrawhost") }
         @Volatile private var warmed = false
         /** Compiles the shared device's pipelines once at app startup, so the
@@ -199,6 +205,6 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         @JvmStatic private external fun nativeAttachSurface(handle: Long,surface: android.view.Surface): Int
         @JvmStatic private external fun nativeDetachSurface(handle: Long)
         @JvmStatic private external fun nativeSetSurfaceSize(handle: Long,width: Int,height: Int)
-        @JvmStatic private external fun nativeRenderSurface(handle: Long,parameters: ByteBuffer,framing: FloatArray): Int
+        @JvmStatic private external fun nativeRenderSurface(handle: Long,parameters: ByteBuffer,framing: FloatArray,mode: Int): Int
     }
 }

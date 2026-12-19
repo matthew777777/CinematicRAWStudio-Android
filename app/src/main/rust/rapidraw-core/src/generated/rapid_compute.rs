@@ -339,6 +339,52 @@ impl ComputePipelines {
         &self.compiled(device, group)[entry]
     }
 
+    /// CRS: compiles each pipeline of `group` alone on `device` and names the
+    /// first one the driver refuses. Some phone drivers fail a pipeline in a way
+    /// that loses the whole device, so this runs on a device of its own.
+    /// CRS: builds each pipeline of `group` alone on `device` and reports each one.
+    /// A refused pipeline may show as an error in a scope, or only as an uncaptured
+    /// error or a lost device: `drain` returns what those handlers caught since the last call.
+    /// Some phone drivers lose the whole device on a refusal, so this runs on a device of its own.
+    pub fn check(device: &wgpu::Device, group: Group, drain: &dyn Fn() -> Option<String>) -> Vec<(&'static str, Result<(), String>)> {
+        let scoped = |make: &dyn Fn()| -> Result<(), String> {
+            let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            make();
+            let invalid = pollster::block_on(invalid.pop());
+            let internal = pollster::block_on(internal.pop());
+            let scoped = invalid.or(internal).or(pollster::block_on(out_of_memory.pop())).map(|e| e.to_string());
+            match scoped.or_else(drain) { Some(error) => Err(error), None => Ok(()) }
+        };
+        let pipelines = Self::new(device);
+        let (source, entries) = group.source();
+        let shader = std::cell::OnceCell::new();
+        if let Err(error) = scoped(&|| {
+            let _ = shader.set(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Compute Shader"),
+                source: wgpu::ShaderSource::Wgsl(
+                    with_shader_prelude(&format!("{}\n{}", source, COMMON_SOURCE)).into(),
+                ),
+            }));
+        }) {
+            return vec![("shader", Err(error))];
+        }
+        entries.iter().map(|&name| (name, scoped(&|| {
+            let _ = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipelines.layout),
+                module: shader.get().unwrap(),
+                entry_point: Some(name),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    zero_initialize_workgroup_memory: !matches!(group, Group::Denoise),
+                    ..Default::default()
+                },
+                cache: None,
+            });
+        }))).collect()
+    }
+
     fn compiled(
         &self,
         device: &wgpu::Device,

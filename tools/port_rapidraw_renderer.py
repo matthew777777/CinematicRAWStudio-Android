@@ -98,6 +98,7 @@ def mobile_shader(text):
     }""")
     # Retained output transforms take linear sRGB and return encoded sRGB.
     text = replace(text, "fn display_transform(c: vec3<f32>) -> vec3<f32> {", f"""fn display_transform(c: vec3<f32>) -> vec3<f32> {{
+    if (adjustments.global.{OUTPUT} == 3.0) {{ return srgb_display_to_working(linear_to_srgb(c)); }}
     if (adjustments.global.{OUTPUT} == 1.0) {{ return srgb_display_to_working(crs_filament_agx(WORKING_TO_SRGB * c)); }}
     if (adjustments.global.{OUTPUT} == 2.0) {{ return srgb_display_to_working(crs_aces2(WORKING_TO_SRGB * c)); }}""")
     text = replace(text, "linear_to_vlog(WORKING_TO_SRGB * composite_rgb_linear)", "crs_lut_encode(composite_rgb_linear)")
@@ -291,6 +292,53 @@ def pipeline_source():
 }}"""))
 
 
+DENOISE_CHECK = r'''    /// CRS: builds each pipeline of `group` alone on `device` and reports each one.
+    /// A refused pipeline may show as an error in a scope, or only as an uncaptured
+    /// error or a lost device: `drain` returns what those handlers caught since the last call.
+    /// Some phone drivers lose the whole device on a refusal, so this runs on a device of its own.
+    pub fn check(device: &wgpu::Device, group: Group, drain: &dyn Fn() -> Option<String>) -> Vec<(&'static str, Result<(), String>)> {
+        let scoped = |make: &dyn Fn()| -> Result<(), String> {
+            let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            make();
+            let invalid = pollster::block_on(invalid.pop());
+            let internal = pollster::block_on(internal.pop());
+            let scoped = invalid.or(internal).or(pollster::block_on(out_of_memory.pop())).map(|e| e.to_string());
+            match scoped.or_else(drain) { Some(error) => Err(error), None => Ok(()) }
+        };
+        let pipelines = Self::new(device);
+        let (source, entries) = group.source();
+        let shader = std::cell::OnceCell::new();
+        if let Err(error) = scoped(&|| {
+            let _ = shader.set(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Compute Shader"),
+                source: wgpu::ShaderSource::Wgsl(
+                    with_shader_prelude(&format!("{}\n{}", source, COMMON_SOURCE)).into(),
+                ),
+            }));
+        }) {
+            return vec![("shader", Err(error))];
+        }
+        entries.iter().map(|&name| (name, scoped(&|| {
+            let _ = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipelines.layout),
+                module: shader.get().unwrap(),
+                entry_point: Some(name),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    zero_initialize_workgroup_memory: !matches!(group, Group::Denoise),
+                    ..Default::default()
+                },
+                cache: None,
+            });
+        }))).collect()
+    }
+
+'''
+DENOISE_GATE = ('        let profile = self.noise_profile(input)?;\n', "        // CRS: a driver that refuses noise reduction's pipelines loses the device; then it is left out.\n        if !crate::render::denoise_supported() {\n            return Ok(None);\n        }\n        let profile = self.noise_profile(input)?;\n")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
@@ -320,6 +368,9 @@ use crate::render::{GpuContext, GpuImageEntry, Lut};
     for name in ("renderer.rs", "rapid_compute.rs"):
         assert "cache: None," in files[name], name
         files[name] = files[name].replace("cache: None,", "cache: crate::render::pipeline_cache(),")
+    # The Snapdragon 8 Elite driver refuses dn_hard4/dn_wiener4 and loses the device: render.rs checks the pipelines on a device of its own first.
+    files["rapid_compute.rs"] = replace(files["rapid_compute.rs"], "    fn compiled(\n", DENOISE_CHECK + "    fn compiled(\n")
+    files["renderer.rs"] = replace(files["renderer.rs"], DENOISE_GATE[0], DENOISE_GATE[1])
     for name in ("guided", "blur", "lut", "compute_common", "light_effects", "denoise", "pixelate"):
         files[f"shaders/{name}.wgsl"] = read(f"shaders/{name}.wgsl")
     files["shaders/shader.wgsl"] = (OUT / "output_transforms.wgsl").read_text() + "\n" + mobile_shader(read("shaders/shader.wgsl"))

@@ -91,6 +91,70 @@ fn shared_context() -> Result<GpuContext, String> {
             demosaic_pipelines: Arc::new(OnceLock::new()), camera_pipeline: Arc::new(OnceLock::new()) })
     }).clone()
 }
+
+/// Whether noise reduction can run on this GPU. The Adreno driver of the
+/// Snapdragon 8 Elite refuses one of its pipelines, and wgpu then treats the
+/// device as lost: every later render on it fails. So the pipelines are first
+/// built on a device of their own, once per driver; the verdict is kept beside
+/// the pipeline cache, which an app update clears. A check that never finished
+/// (the driver ended the app) counts as refused.
+static DENOISE: OnceLock<Result<(), String>> = OnceLock::new();
+pub(crate) fn denoise_supported() -> bool { denoise_status().is_ok() }
+fn denoise_status() -> &'static Result<(), String> {
+    DENOISE.get_or_init(|| {
+        let context = shared_context()?;
+        let file = pipeline_cache_file(&context.adapter).map(|path| path.with_extension("denoise"));
+        if let Some(path) = &file {
+            match std::fs::read_to_string(path).as_deref() {
+                Ok("ok") => return Ok(()),
+                Ok("checking") => return Err("The GPU driver stopped while preparing noise reduction".into()),
+                Ok(reason) => return Err(reason.to_string()),
+                Err(_) => { let _ = std::fs::write(path, "checking"); }
+            }
+        }
+        let refused: Vec<String> = denoise_check(&context).into_iter()
+            .filter_map(|(name, result)| result.err().map(|e| format!("{name}: {}", e.lines().next().unwrap_or("")))).collect();
+        let result = if refused.is_empty() { Ok(()) } else { Err(format!("the GPU driver refused {}", refused.join("; "))) };
+        if let Some(path) = &file { let _ = std::fs::write(path, result.as_ref().err().map_or("ok", String::as_str)); }
+        result
+    })
+}
+/// Noise reduction's pipelines, each built on a new device of their own.
+fn denoise_check(context: &GpuContext) -> Vec<(&'static str, Result<(), String>)> {
+    use crate::rapid_compute::{ComputePipelines, Group};
+    let made = pollster::block_on(context.adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("CRS noise reduction check"), required_limits: context.limits.clone(), ..Default::default()
+    }));
+    let (device, _queue) = match made { Ok(made) => made, Err(e) => return vec![("device", Err(e.to_string()))] };
+    // The Adreno driver's refusal arrives as a lost device, outside any error scope.
+    let caught = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let on_error = Arc::clone(&caught);
+    device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| on_error.lock().unwrap_or_else(|e| e.into_inner()).push(error.to_string())));
+    let on_lost = Arc::clone(&caught);
+    device.set_device_lost_callback(move |reason, message| on_lost.lock().unwrap_or_else(|e| e.into_inner()).push(format!("device lost ({reason:?}): {message}")));
+    let drain = || { let mut caught = caught.lock().unwrap_or_else(|e| e.into_inner()); (!caught.is_empty()).then(|| caught.drain(..).collect::<Vec<_>>().join("; ")) };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ComputePipelines::check(&device, Group::Denoise, &drain)))
+        .unwrap_or_else(|_| vec![("check", Err("panicked".into()))])
+}
+
+/// Why noise reduction is off on this GPU, once known; empty while it works or is not yet checked.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_denoise_problem(output: *mut u8, capacity: usize) -> usize {
+    let Some(Err(reason)) = DENOISE.get() else { return 0 };
+    let length = reason.len().min(capacity);
+    if !output.is_null() { unsafe { std::ptr::copy_nonoverlapping(reason.as_ptr(), output, length); } }
+    length
+}
+
+/// A panic must not cross into Java: there it would end the app. It becomes an error instead.
+fn guarded<T>(failed: T, call: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).unwrap_or_else(|panic| {
+        let reason = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+        fail(format!("The GPU stopped working ({}). Restart the app; if it happens again, undo the last change.",
+            reason.lines().next().unwrap_or("unknown reason")));
+        failed
+    })
+}
 pub struct GpuImageEntry {
     pub id: u64,
     pub texture: wgpu::Texture,
@@ -138,6 +202,7 @@ pub struct SurfaceState {
     uniforms: Option<wgpu::Buffer>,
     lut: Option<wgpu::Texture>,
     lut_sampler: Option<wgpu::Sampler>,
+    lut_mode: u32,
     swap_rb: bool,
     linearize: bool,
     window: *mut std::ffi::c_void,
@@ -187,21 +252,15 @@ fn blit_enc(c: f32) -> f32 {
     let dims = textureDimensions(src);
     let c = textureLoad(src, min(vec2<i32>(st * vec2<f32>(dims)), vec2<i32>(dims) - 1), 0);
     var col = c.rgb;
-    if (u.flags.z > 1.5) {
-        // ACES 2.0 via the preview LUT (generated once with the exact math):
-        // cube-law domain linear_srgb in [0,16] -> trilinear sample, already encoded.
+    if (u.flags.z > 0.5) {
+        // Output transform (AgX or ACES 2.0) via the preview LUT baked with
+        // the exact math: input is sRGB-encoded linear graded color in
+        // working primaries (pad 3 passthrough); recover linear sRGB, sample
+        // the cube-law-domain [0,16] LUT (already encoded output).
         let enc = CRS_WORKING_TO_SRGB * c.rgb;
         let linear_srgb = vec3<f32>(lin(enc.r), lin(enc.g), lin(enc.b));
         let uv3 = pow(clamp(linear_srgb / 16.0, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 3.0));
         col = textureSample(lut, lut_sampler, uv3).rgb;
-    } else if (u.flags.z > 0.5) {
-        // AgX deferred to this blit (pad 3 passthrough in the main shader):
-        // input is sRGB-encoded values in working primaries of linear graded
-        // color; recover linear sRGB, apply the exact transform, re-encode.
-        let enc = CRS_WORKING_TO_SRGB * c.rgb;
-        let linear_srgb = vec3<f32>(lin(enc.r), lin(enc.g), lin(enc.b));
-        let t = crs_filament_agx(linear_srgb);
-        col = vec3<f32>(blit_enc(t.r), blit_enc(t.g), blit_enc(t.b));
     } else if (u.flags.y > 0.5) { col = vec3<f32>(lin(col.r), lin(col.g), lin(col.b)); }
     if (u.flags.x > 0.5) { col = vec3<f32>(col.b, col.g, col.r); }
     return vec4<f32>(col, c.a);
@@ -227,6 +286,10 @@ fn make_blit(context: &GpuContext, format: wgpu::TextureFormat) -> (wgpu::Render
                 ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
             wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+            wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }, count: None },
         ]});
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Surface blit pipeline layout"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
@@ -243,11 +306,11 @@ fn make_blit(context: &GpuContext, format: wgpu::TextureFormat) -> (wgpu::Render
     (pipeline, layout, uniforms)
 }
 
-/// Bakes exact ACES 2.0 into a 33^3 preview LUT (cube-law domain over linear
-/// sRGB [0,16]) with one small dispatch. Surface playback samples this
-/// instead of evaluating the full transform per pixel; paused/export paths
-/// keep the exact in-shader math.
-fn generate_aces_lut(context: &GpuContext) -> wgpu::Texture {
+/// Bakes an exact output transform (`crs_aces2` / `crs_filament_agx`) into a
+/// 33^3 preview LUT (cube-law domain over linear sRGB [0,16]) with one small
+/// dispatch. Surface playback samples this instead of evaluating the full
+/// transform per pixel; paused/export paths keep the exact in-shader math.
+fn generate_transform_lut(context: &GpuContext, function: &str) -> wgpu::Texture {
     let device = &context.device;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("ACES preview LUT"),
@@ -255,8 +318,8 @@ fn generate_aces_lut(context: &GpuContext) -> wgpu::Texture {
         mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D3,
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] });
-    let source = format!("{}\n@group(0) @binding(0) var out_lut: texture_storage_3d<rgba16float, write>;\n@compute @workgroup_size(4, 4, 4)\nfn gen(@builtin(global_invocation_id) id: vec3<u32>) {{\n    if (id.x > 32u || id.y > 32u || id.z > 32u) {{ return; }}\n    let u = vec3<f32>(id) / 32.0;\n    let linear_srgb = u * u * u * 16.0;\n    let c = crs_aces2(linear_srgb);\n    textureStore(out_lut, vec3<i32>(id), vec4<f32>(c, 1.0));\n}}\n",
-        include_str!("generated/output_transforms.wgsl"));
+    let source = format!("{}\n@group(0) @binding(0) var out_lut: texture_storage_3d<rgba16float, write>;\n@compute @workgroup_size(4, 4, 4)\nfn gen(@builtin(global_invocation_id) id: vec3<u32>) {{\n    if (id.x > 32u || id.y > 32u || id.z > 32u) {{ return; }}\n    let u = vec3<f32>(id) / 32.0;\n    let linear_srgb = u * u * u * 16.0;\n    let c = {}(linear_srgb);\n    textureStore(out_lut, vec3<i32>(id), vec4<f32>(c, 1.0));\n}}\n",
+        include_str!("generated/output_transforms.wgsl"), function);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ACES LUT generation"), source: wgpu::ShaderSource::Wgsl(source.into()) });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -500,7 +563,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         let config = wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format,
             width: 1, height: 1, desired_maximum_frame_latency: 2, present_mode,
             alpha_mode: wgpu::CompositeAlphaMode::Auto, view_formats: vec![] };
-        *guard = Some(SurfaceState { surface, config, desired: (0, 0), pipeline: None, bind_layout: None, uniforms: None, lut: None, lut_sampler: None, swap_rb, linearize, window });
+        *guard = Some(SurfaceState { surface, config, desired: (0, 0), pipeline: None, bind_layout: None, uniforms: None, lut: None, lut_sampler: None, lut_mode: 0, swap_rb, linearize, window });
         Ok(())
     }
     pub fn detach_surface(&self) {
@@ -516,15 +579,15 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
     /// Grade and present directly to the attached surface (no readback).
     /// Ok(false) means no usable surface right now; callers fall back to Bitmaps.
     /// `framing`: the 2x3 framed->source map and the framed width / height (as for P010).
-    pub fn render_surface(&self, parameters: AllAdjustments, framing: &[f32; 7]) -> Result<bool, String> {
+    pub fn render_surface(&self, parameters: AllAdjustments, framing: &[f32; 7], mode: u32) -> Result<bool, String> {
         if framing.iter().any(|v| !v.is_finite()) || framing[6] <= 0.0 { return Err("Invalid framing".into()); }
         let _error_scopes = error_scope_lock();
         let scope = self.context.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let result = self.render_surface_inner(parameters, framing);
+        let result = self.render_surface_inner(parameters, framing, mode);
         if let Some(error) = pollster::block_on(scope.pop()) { return Err(error.to_string()); }
         result
     }
-    fn render_surface_inner(&self, parameters: AllAdjustments, framing: &[f32; 7]) -> Result<bool, String> {
+    fn render_surface_inner(&self, parameters: AllAdjustments, framing: &[f32; 7], mode: u32) -> Result<bool, String> {
         let mut guard = self.surface.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(state) = guard.as_mut() else { return Ok(false) };
         if state.desired.0 == 0 || state.desired.1 == 0 { return Ok(false); }
@@ -544,11 +607,18 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         if state.pipeline.is_none() {
             let (pipeline, bind_layout, uniforms) = make_blit(&self.context, state.config.format);
             state.pipeline = Some(pipeline); state.bind_layout = Some(bind_layout); state.uniforms = Some(uniforms);
-            state.lut = Some(generate_aces_lut(&self.context));
             state.lut_sampler = Some(self.context.device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("ACES LUT sampler"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear,
+                label: Some("transform LUT sampler"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear,
                 address_mode_u: wgpu::AddressMode::ClampToEdge, address_mode_v: wgpu::AddressMode::ClampToEdge,
                 address_mode_w: wgpu::AddressMode::ClampToEdge, ..Default::default() }));
+        }
+        // (Re)bake the preview LUT when the output mode changes. Mode 0
+        // (RapidRAW) never samples it, but the bind group still needs a texture.
+        let want_mode = if mode == 1 { 1 } else { 2 };
+        if state.lut.is_none() || (mode == 1 || mode == 2) && state.lut_mode != want_mode {
+            let function = if want_mode == 1 { "crs_filament_agx" } else { "crs_aces2" };
+            state.lut = Some(generate_transform_lut(&self.context, function));
+            state.lut_mode = want_mode;
         }
         let input = self.input.as_ref().ok_or("No source frame")?;
         let frame = self.processor.render_frame_gpu(input, RenderRequest { adjustments: parameters,
@@ -598,7 +668,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
                 })],
                 depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
             });
-            pass.set_pipeline(&state.pipeline);
+            pass.set_pipeline(state.pipeline.as_ref().expect("blit pipeline"));
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -673,19 +743,19 @@ pub unsafe extern "C" fn crs_rapidraw_renderer_free(renderer:*mut RapidRenderer)
     if !renderer.is_null(){drop(unsafe{Box::from_raw(renderer)});}
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_upload(renderer:*mut RapidRenderer,words:*const u16,length:usize,is_raw:u32)->i32 {
+pub unsafe extern "C" fn crs_rapidraw_upload(renderer:*mut RapidRenderer,words:*const u16,length:usize,is_raw:u32)->i32 { guarded(-1, || {
     if renderer.is_null()||words.is_null()||(words as usize)%2!=0{return fail("Invalid source buffer".into());}
     match unsafe{&mut *renderer}.upload(unsafe{std::slice::from_raw_parts(words,length)},is_raw) {Ok(())=>0,Err(error)=>fail(error)}
-}
+}) }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_upload_camera(renderer:*mut RapidRenderer,words:*const u16,length:usize,a:*const f32,d65:*const f32,neutral:*const f32,white_balance:*mut f64)->i32 {
+pub unsafe extern "C" fn crs_rapidraw_upload_camera(renderer:*mut RapidRenderer,words:*const u16,length:usize,a:*const f32,d65:*const f32,neutral:*const f32,white_balance:*mut f64)->i32 { guarded(-1, || {
     if renderer.is_null()||words.is_null()||a.is_null()||d65.is_null()||neutral.is_null()||white_balance.is_null() {return fail("Invalid calibration buffer".into());}
     let result=unsafe{&mut *renderer}.upload_camera(unsafe{std::slice::from_raw_parts(words,length)},
         unsafe{std::slice::from_raw_parts(a,9)},unsafe{std::slice::from_raw_parts(d65,9)},unsafe{std::slice::from_raw_parts(neutral,3)});
     match result {Ok(wb)=>{unsafe{*white_balance=wb.temperature;*white_balance.add(1)=wb.tint;}0},Err(error)=>fail(error)}
-}
+}) }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_render8(renderer:*const RapidRenderer,parameters:*const u8,length:usize,output:*mut u8,capacity:usize)->i32 {
+pub unsafe extern "C" fn crs_rapidraw_render8(renderer:*const RapidRenderer,parameters:*const u8,length:usize,output:*mut u8,capacity:usize)->i32 { guarded(-1, || {
     if renderer.is_null()||parameters.is_null()||output.is_null()||length!=std::mem::size_of::<AllAdjustments>() {
         return fail("Invalid render buffers".into());
     }
@@ -696,12 +766,12 @@ pub unsafe extern "C" fn crs_rapidraw_render8(renderer:*const RapidRenderer,para
         Ok(bytes)=>{unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),output,bytes.len());}0},
         Err(error)=>fail(error)
     }
-}
+}) }
 
 /// RGBA16F output from the upstream high-precision pipeline, never RGBA8.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_render16(renderer: *const RapidRenderer, parameters: *const u8,
-    length: usize, output: *mut u16, capacity: usize) -> i32 {
+    length: usize, output: *mut u16, capacity: usize) -> i32 { guarded(-1, || {
     if renderer.is_null() || parameters.is_null() || output.is_null() || (output as usize)%2 != 0
         || length != std::mem::size_of::<AllAdjustments>() { return fail("Invalid export buffers".into()); }
     let renderer = unsafe { &*renderer };
@@ -711,12 +781,12 @@ pub unsafe extern "C" fn crs_rapidraw_render16(renderer: *const RapidRenderer, p
         Ok(words) => { unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(),output,words.len()); } 0 },
         Err(error) => fail(error)
     }
-}
+}) }
 
 /// A graded frame handed to the caller without another copy: RGBA16F, display encoded.
 pub struct Graded { words:Vec<u16> }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_graded_new(renderer:*const RapidRenderer,parameters:*const u8,length:usize,size:*mut u32)->*mut Graded {
+pub unsafe extern "C" fn crs_rapidraw_graded_new(renderer:*const RapidRenderer,parameters:*const u8,length:usize,size:*mut u32)->*mut Graded { guarded(std::ptr::null_mut(), || {
     if renderer.is_null()||parameters.is_null()||size.is_null()||length!=std::mem::size_of::<AllAdjustments>() {fail("Invalid export buffers".into());return std::ptr::null_mut();}
     let renderer=unsafe{&*renderer};
     let packed=bytemuck::pod_read_unaligned(unsafe{std::slice::from_raw_parts(parameters,length)});
@@ -724,33 +794,33 @@ pub unsafe extern "C" fn crs_rapidraw_graded_new(renderer:*const RapidRenderer,p
         Ok(words)=>{let(w,h)=renderer.output_size();unsafe{*size=w;*size.add(1)=h;}Box::into_raw(Box::new(Graded{words}))}
         Err(error)=>{fail(error);std::ptr::null_mut()}
     }
-}
+}) }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_graded_words(graded:*const Graded)->*const u16 { unsafe{&*graded}.words.as_ptr() }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_graded_free(graded:*mut Graded) { if !graded.is_null(){drop(unsafe{Box::from_raw(graded)});} }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_upload_bayer(renderer:*mut RapidRenderer,words:*const u16,length:usize,channels:*const i32,levels:*const f32,white:f32,a:*const f32,d65:*const f32,neutral:*const f32,white_balance:*mut f64)->i32 {
+pub unsafe extern "C" fn crs_rapidraw_upload_bayer(renderer:*mut RapidRenderer,words:*const u16,length:usize,channels:*const i32,levels:*const f32,white:f32,a:*const f32,d65:*const f32,neutral:*const f32,white_balance:*mut f64)->i32 { guarded(-1, || {
     if renderer.is_null()||words.is_null()||channels.is_null()||levels.is_null()||a.is_null()||d65.is_null()||neutral.is_null()||white_balance.is_null() {return fail("Invalid Bayer input buffer".into());}
     let result=unsafe{&mut *renderer}.upload_bayer(unsafe{std::slice::from_raw_parts(words,length)},unsafe{std::ptr::read_unaligned(channels.cast::<[i32;4]>())},unsafe{std::ptr::read_unaligned(levels.cast::<[f32;4]>())},white,
         unsafe{std::slice::from_raw_parts(a,9)},unsafe{std::slice::from_raw_parts(d65,9)},unsafe{std::slice::from_raw_parts(neutral,3)});
     match result {Ok(wb)=>{unsafe{*white_balance=wb.temperature;*white_balance.add(1)=wb.tint;}0},Err(error)=>fail(error)}
-}
+}) }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_pick(renderer:*const RapidRenderer,x:u32,y:u32,rgb:*mut f32)->i32 {
+pub unsafe extern "C" fn crs_rapidraw_pick(renderer:*const RapidRenderer,x:u32,y:u32,rgb:*mut f32)->i32 { guarded(-1, || {
     if renderer.is_null()||rgb.is_null() {return fail("Invalid pick buffers".into());}
     match unsafe{&*renderer}.pick(x,y) {Ok(value)=>{unsafe{std::ptr::copy_nonoverlapping(value.as_ptr(),rgb,3);}0},Err(error)=>fail(error)}
-}
+}) }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crs_rapidraw_configure(renderer:*mut RapidRenderer,json:*const u8,length:usize,scale:f32,is_raw:u32,dimensions:*mut u32)->i32 {
+pub unsafe extern "C" fn crs_rapidraw_configure(renderer:*mut RapidRenderer,json:*const u8,length:usize,scale:f32,is_raw:u32,dimensions:*mut u32)->i32 { guarded(-1, || {
     if renderer.is_null()||json.is_null()||dimensions.is_null(){return fail("Invalid resource configuration buffers".into());}
     let Ok(text)=std::str::from_utf8(unsafe{std::slice::from_raw_parts(json,length)}) else{return fail("Invalid resource UTF-8".into());};
     let renderer=unsafe{&mut *renderer};
     match renderer.configure(text,scale,is_raw!=0) {Ok(())=>{let(w,h)=renderer.output_size();unsafe{*dimensions=w;*dimensions.add(1)=h;}0},Err(error)=>fail(error)}
-}
+}) }
 
 /// Takes ownership of one ANativeWindow reference on success (released on
 /// detach); on failure the caller keeps ownership and must release it.

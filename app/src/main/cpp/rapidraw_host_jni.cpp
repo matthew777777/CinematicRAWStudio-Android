@@ -28,13 +28,14 @@ extern "C" void crs_rapidraw_renderer_free(void*);
 extern "C" int32_t crs_rapidraw_upload(void*, const uint16_t*, size_t, uint32_t);
 extern "C" int32_t crs_rapidraw_render8(const void*,const uint8_t*,size_t,uint8_t*,size_t);
 extern "C" size_t crs_rapidraw_last_error(uint8_t*,size_t);
+extern "C" size_t crs_rapidraw_denoise_problem(uint8_t*,size_t);
 extern "C" void crs_rapidraw_set_pipeline_cache_dir(const uint8_t*,size_t);
 extern "C" int64_t crs_rapidraw_save_pipeline_cache();
 extern "C" int32_t crs_rapidraw_upload_camera(void*,const uint16_t*,size_t,const float*,const float*,const float*,double*);
 extern "C" int32_t crs_rapidraw_attach_surface(void*,void*);
 extern "C" void crs_rapidraw_detach_surface(void*);
 extern "C" void crs_rapidraw_set_surface_size(void*,uint32_t,uint32_t);
-extern "C" int32_t crs_rapidraw_render_surface(const void*,const uint8_t*,size_t,const float*);
+extern "C" int32_t crs_rapidraw_render_surface(const void*,const uint8_t*,size_t,const float*,uint32_t);
 extern "C" int32_t crs_rapidraw_render16(const void*,const uint8_t*,size_t,uint16_t*,size_t);
 
 extern "C" void* crs_photo_open(int32_t);
@@ -51,6 +52,12 @@ static void renderError(JNIEnv* env) {
     env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),message.c_str());
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeDenoiseProblem(JNIEnv* env,jclass) {
+    std::vector<uint8_t> bytes(1024);
+    bytes.resize(crs_rapidraw_denoise_problem(bytes.data(),bytes.size()));
+    return env->NewStringUTF(std::string(bytes.begin(),bytes.end()).c_str());
+}
 extern "C" JNIEXPORT void JNICALL
 Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeSetPipelineCacheDir(JNIEnv* env,jclass,jstring dir) {
     const char* chars=env->GetStringUTFChars(dir,nullptr);
@@ -147,12 +154,12 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeSetSurfaceSize(JNIEnv*,j
     if (width > 0 && height > 0) crs_rapidraw_set_surface_size(reinterpret_cast<void*>(handle), static_cast<uint32_t>(width), static_cast<uint32_t>(height));
 }
 extern "C" JNIEXPORT jint JNICALL
-Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRenderSurface(JNIEnv* env,jclass,jlong handle,jobject parameters,jfloatArray framingArray) {
+Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRenderSurface(JNIEnv* env,jclass,jlong handle,jobject parameters,jfloatArray framingArray,jint mode) {
     auto* bytes=static_cast<uint8_t*>(env->GetDirectBufferAddress(parameters));
     const auto capacity=env->GetDirectBufferCapacity(parameters);
     if (!bytes || capacity < 0 || !framingArray || env->GetArrayLength(framingArray) != 7) { renderError(env); return 0; }
     float framing[7]; env->GetFloatArrayRegion(framingArray, 0, 7, framing);
-    const int code = crs_rapidraw_render_surface(reinterpret_cast<void*>(handle), bytes, static_cast<size_t>(capacity), framing);
+    const int code = crs_rapidraw_render_surface(reinterpret_cast<void*>(handle), bytes, static_cast<size_t>(capacity), framing, static_cast<uint32_t>(mode));
     if (code < 0) { renderError(env); return 0; }
     return code;
 }
