@@ -98,22 +98,27 @@ object SequenceExporter {
             OriginalDngExporter.export(context, snapshot, destination, progress)
             return@withContext
         }
-        require(settings.output == ExportOutput.MP4) { "Use the whole-take conversion action" }
+        require(settings.output == ExportOutput.MP4) { "Use the whole-capture conversion action" }
         val project = settings.output(snapshot)
         val encoder = settings.encoder(snapshot) ?: error("This device cannot encode these settings. Choose another codec, resolution, or bitrate.")
         val folder = File(context.cacheDir, "sequence-export-${UUID.randomUUID()}").apply { mkdirs() }
         val video = File(folder, "video.mp4"); val audio = File(folder, "audio.m4a")
+        val completed = File(folder, "completed.mp4")
         try {
-            if (settings.codec.tenBit) encodeVideo10(context, project, settings, encoder, video) { progress(it * 0.85f, if (settings.codec.hlg) "Rendering HLG HDR frames" else "Rendering 10-bit edited frames") }
-            else encodeVideo(context, project, settings, encoder, video) { progress(it * 0.85f, "Rendering edited frames") }
-            currentCoroutineContext().ensureActive()
             val withAudio = settings.audio && SequenceSchedule(project).audioBetween(0, project.durationUs).isNotEmpty()
+            // Silent exports write the encoder output straight to the final
+            // file; the extra mux pass would only copy it again.
+            val videoFile = if (withAudio) video else completed
+            if (settings.codec.tenBit) encodeVideo10(context, project, settings, encoder, videoFile) { progress(it * 0.85f, if (settings.codec.hlg) "Rendering HLG HDR frames" else "Rendering 10-bit edited frames") }
+            else encodeVideo(context, project, settings, encoder, videoFile) { progress(it * 0.85f, "Rendering edited frames") }
+            currentCoroutineContext().ensureActive()
             val delay = if (withAudio) encodeAudio(context, project, audio) { progress(0.85f + it * 0.12f, "Mixing audio tracks") } else 0
             currentCoroutineContext().ensureActive()
             progress(0.98f, "Writing MP4")
-            val completed = File(folder, "completed.mp4")
-            mux(video, audio.takeIf { withAudio }, completed)
-            if (withAudio) Mp4Timing.trimAac(completed, delay, project.durationUs)
+            if (withAudio) {
+                mux(video, audio, completed)
+                Mp4Timing.trimAac(completed, delay, project.durationUs)
+            }
             context.contentResolver.openOutputStream(destination, "wt")?.use { output ->
                 completed.inputStream().use { input ->
                     val buffer = ByteArray(256 * 1024)
@@ -199,8 +204,18 @@ object SequenceExporter {
                     ProjectFrameRenderer(context).use { renderer ->
                         for (frame in 0 until project.frameCount) {
                             currentCoroutineContext().ensureActive()
-                            val bitmap = com.matthew.crs.PipelineTiming.measure("export.render") { renderer.render(project, frame) }
-                            com.matthew.crs.PipelineTiming.measure("codec.upload_draw_submit") { encoderSurface.draw(bitmap, project.rate.time(frame) * 1000) }
+                            // still8 returns the graded frame directly (framing
+                            // applied), skipping render()'s monitor Canvas and
+                            // publish copy; the GL draw scales it to the
+                            // encoder size. texImage2D copies synchronously,
+                            // so the Bitmap can go back to the pool after.
+                            val bitmap = com.matthew.crs.PipelineTiming.measure("export.render") {
+                                renderer.prefetch(project, frame + 1)
+                                renderer.still8(project, frame)
+                            }
+                            try {
+                                com.matthew.crs.PipelineTiming.measure("codec.upload_draw_submit") { encoderSurface.draw(bitmap, project.rate.time(frame) * 1000) }
+                            } finally { bitmap.recycle() }
                             progress((frame + 1).toFloat() / project.frameCount)
                         }
                     }

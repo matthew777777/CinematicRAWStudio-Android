@@ -158,8 +158,10 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
                 require(width>0 && height>0)
                 // Proxy ring: last uploaded + next ready + one banked ahead
                 // + one being decoded, so decode/grade spikes are absorbed
-                // instead of stalling the next presentation.
-                val count=if(span==0) 1 else 4
+                // instead of stalling the next presentation. Full-size
+                // (export) keeps two slots so the next frame decodes while
+                // the current one grades.
+                val count=if(span==0) 2 else 4
                 repeat(count) {
                     val buffer=if(!clip.info.rgb) {
                         // BLOB width is in bytes: exactly the decoded output size.
