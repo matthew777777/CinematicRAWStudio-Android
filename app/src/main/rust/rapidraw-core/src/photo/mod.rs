@@ -44,6 +44,8 @@ pub struct Photo {
     calibration: Option<CameraToWorking>,
     floating: bool,
     pub info: Info,
+    /// Quad Bayer sensitivities, measured the first time a size needs them.
+    gains: std::sync::OnceLock<Option<std::sync::Arc<quad::SubGains>>>,
 }
 
 #[derive(serde::Serialize)]
@@ -224,9 +226,9 @@ impl Photo {
             (Some((Pattern::Bayer, _)), ..) => "Bayer",
             (Some((Pattern::Quad, _)), ..) => "Quad Bayer",
             (Some((Pattern::XTrans, _)), ..) => "X-Trans",
-            (None, _, true) => "Other colour filter",
+            (None, _, true) => "Other color filter",
             (None, 1, _) => "Monochrome",
-            _ => "Full colour",
+            _ => "Full color",
         };
         let mut balance = balance;
         let crop = if let Some((_, domain)) = mosaic {
@@ -238,18 +240,18 @@ impl Photo {
                     scale(&mut raw)?;
                 }
                 let domain = mosaic_domain(&raw);
-                raw = raw.linearize().map_err(|e| format!("This sensor's colour filter is not supported: {e}"))?;
+                raw = raw.linearize().map_err(|e| format!("This sensor's color filter is not supported: {e}"))?;
                 log::info!("Generic demosaic of {domain:?}");
                 balance = None;
             }
             if !matches!(raw.cpp, 1 | 3 | 4) || (raw.cpp == 4 && calibration.is_none()) {
-                return Err(format!("RAW files with {} colour channels are not supported", raw.cpp));
+                return Err(format!("RAW files with {} color channels are not supported", raw.cpp));
             }
             linear_crop(&raw)
         };
         (info.width, info.height) =
             if swaps_axes(orientation) { (crop.d.h, crop.d.w) } else { (crop.d.w, crop.d.h) };
-        Ok(Self { raw, crop, orientation, balance, calibration, floating, info })
+        Ok(Self { raw, crop, orientation, balance, calibration, floating, info, gains: Default::default() })
     }
 
     /// Upright size with a long edge of at most `max_edge` (0: full size).
@@ -357,7 +359,7 @@ impl<'a> Source<'a> {
     fn new(photo: &'a Photo, out_width: usize) -> Result<Self, String> {
         let raw = &photo.raw;
         if let (Some(wb), Some(calibration)) = (photo.balance, &photo.calibration) {
-            let mosaic = Mosaic::new(raw, wb).ok_or("Unsupported colour filter")?;
+            let mosaic = Mosaic::new(raw, wb).ok_or("Unsupported color filter")?;
             let camera = calibration.camera(wb);
             let shift = develop::shift(&camera, mosaic.floor());
             let (domain, size) = (mosaic.domain(), mosaic.pattern.bin());
@@ -375,6 +377,8 @@ impl<'a> Source<'a> {
                     return Ok(Self { photo, pixels: Pixels::Binned, crop, origin: Point::zero(), highlights: Some(highlights) });
                 }
             }
+            let gains = (mosaic.pattern == Pattern::Quad).then(|| photo.gains.get_or_init(|| mosaic.measure_gains()).clone()).flatten();
+            let mosaic = mosaic.with_gains(gains);
             if photo.crop.d.w / 2 >= out_width
                 && let Some(half) = mosaic.quad_to_bayer()
             {
@@ -661,6 +665,39 @@ pub mod bench {
         let cfa = cfa(pattern);
         let data = picture.iter().enumerate().map(|(i, p)| p[cfa.color_at(i / width, i % width)]).collect();
         mosaic(data, width, height, pattern, noise)
+    }
+
+    /// White balanced camera RGB of `rect` of a RAW file (in stored pixels), and the
+    /// largest Quad Bayer sensitivity correction; `binned`: from the half size mosaic.
+    pub fn develop(path: &std::path::Path, rect: [usize; 4], gains: bool, binned: bool) -> Result<(Vec<[f32; 3]>, f32), String> {
+        let source = RawSource::new(path).map_err(|e| e.to_string())?;
+        let photo = Photo::open(&source)?;
+        let wb = photo.balance.ok_or("not a mosaic")?;
+        let mut mosaic = Mosaic::new(&photo.raw, wb).ok_or("not a mosaic")?;
+        let measured = mosaic.measure_gains();
+        let largest = measured.as_ref().map_or(0.0, |g| g.largest);
+        if gains { mosaic = mosaic.with_gains(measured); }
+        let [x, y, w, h] = rect;
+        let mut out = vec![[0.0; 3]; w * h];
+        if binned {
+            let half = mosaic.quad_to_bayer().ok_or("not quad")?;
+            let (ox, oy) = mosaic.quad_origin();
+            let (hw, hh) = (w / 2, h / 2);
+            let mut small = vec![[0.0; 3]; hw * hh];
+            let p = mosaic.domain().p;
+            half.demosaic(&mut Scratch::new(), Rect::new(Point::new((x - p.x - ox) / 2, (y - p.y - oy) / 2), Dim2::new(hw, hh)), &mut small);
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = small[((i / w) / 2).min(hh - 1) * hw + ((i % w) / 2).min(hw - 1)];
+            }
+        } else {
+            mosaic.demosaic(&mut Scratch::new(), Rect::new(Point::new(x, y), Dim2::new(w, h)), &mut out);
+        }
+        Ok((out, largest))
+    }
+
+    /// Turns the learned Quad Bayer step on or off, to compare.
+    pub fn learned(on: bool) {
+        super::quad::LEARNED.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn mosaic(data: Vec<f32>, width: usize, height: usize, pattern: &str, noise: f32) -> Vec<[f32; 3]> {

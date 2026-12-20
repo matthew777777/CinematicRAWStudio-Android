@@ -70,6 +70,8 @@ pub struct Mosaic<'a> {
     scale: f32,
     wb: [f32; 3],
     pub noise: f32,
+    /// Quad Bayer: the sensitivity of each pixel against the rest of its block.
+    gains: Option<std::sync::Arc<quad::SubGains>>,
 }
 
 enum Samples<'a> {
@@ -170,7 +172,7 @@ impl Mosaic<'static> {
             data: Samples::Binned(data),
             stride: width,
             domain: Rect::new(Point::zero(), Dim2::new(width, height)),
-            pattern, colors, hex, solitary, black: [0.0; 4], scale: 1.0, wb: [1.0; 3], noise,
+            pattern, colors, hex, solitary, black: [0.0; 4], scale: 1.0, wb: [1.0; 3], noise, gains: None,
         })
     }
 }
@@ -227,6 +229,7 @@ impl<'a> Mosaic<'a> {
             scale: 1.0 / (white - black[0]).max(1.0),
             wb,
             noise: 0.0,
+            gains: None,
         };
         mosaic.noise = mosaic.read_noise();
         Some(mosaic)
@@ -251,7 +254,8 @@ impl<'a> Mosaic<'a> {
                 let mut sum = 0.0;
                 for (sx, sy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let (ax, ay) = (x0 + 2 * x + sx, y0 + 2 * y + sy);
-                    sum += self.sample(ay * self.stride + ax) - self.black[(ay & 1) * 2 + (ax & 1)];
+                    let gain = self.gains.as_ref().map_or(1.0, |g| g.at(ax - p.x, ay - p.y));
+                    sum += (self.sample(ay * self.stride + ax) - self.black[(ay & 1) * 2 + (ax & 1)]) * gain;
                 }
                 *out = 0.25 * self.scale * sum;
             }
@@ -270,7 +274,27 @@ impl<'a> Mosaic<'a> {
             scale: 1.0,
             wb: self.wb,
             noise: self.noise * 0.5,
+            gains: None,
         })
+    }
+
+    /// Quad Bayer: how much light each pixel collects against the rest of its block.
+    pub(super) fn measure_gains(&self) -> Option<std::sync::Arc<quad::SubGains>> {
+        let Rect { p, d } = self.domain;
+        // Measured in domain coordinates and looked up in sensor ones: the domain must start on the period.
+        if self.pattern != Pattern::Quad || p.x % 4 != 0 || p.y % 4 != 0 {
+            return None;
+        }
+        let sample = |x: usize, y: usize| {
+            let (ax, ay) = (p.x + x, p.y + y);
+            (self.sample(ay * self.stride + ax) - self.black[(ay & 1) * 2 + (ax & 1)]) * self.scale
+        };
+        quad::SubGains::measure(&sample, d.w, d.h, &self.colors).map(std::sync::Arc::new)
+    }
+
+    pub(super) fn with_gains(mut self, gains: Option<std::sync::Arc<quad::SubGains>>) -> Self {
+        self.gains = gains;
+        self
     }
 
     /// First sample of the [`Self::quad_to_bayer`] mosaic, relative to the domain.
@@ -607,9 +631,10 @@ impl Tile {
             for (x, &ax) in columns.iter().enumerate() {
                 let color = colors[(self.phase[0] + x) % GRID];
                 let black = mosaic.black[(ay & 1) * 2 + (ax & 1)];
+                let gain = mosaic.gains.as_ref().map_or(1.0, |g| g.at(ax - domain.p.x, ay - domain.p.y));
                 self.tint[y * w + x] = color;
                 self.cfa[y * w + x] =
-                    ((mosaic.sample(line + ax) - black) * mosaic.scale + pedestal).max(0.0)
+                    ((mosaic.sample(line + ax) - black) * mosaic.scale * gain + pedestal).max(0.0)
                         * mosaic.wb[color as usize];
             }
         }

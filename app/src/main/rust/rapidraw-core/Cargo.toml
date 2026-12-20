@@ -47,3 +47,15 @@ required-features = ["gpu"]
 name = "photo-develop"
 path = "src/bin/photo-develop.rs"
 required-features = ["gpu"]
+
+[[example]]
+name = "quad_stats"
+required-features = ["gpu"]
+
+[[example]]
+name = "quad_crop"
+required-features = ["gpu"]
+
+[[example]]
+name = "quad_learn"
+required-features = ["gpu"]

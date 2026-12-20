@@ -7,6 +7,7 @@ use std::{path::{Path, PathBuf}, time::Instant};
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if std::env::var_os("CRS_NO_LEARNED").is_some() { photo::bench::learned(false); }
     if args.first().is_some_and(|a| a == "--quality") { return quality(&args[1..]); }
     let [out, edge, files @ ..] = args.as_slice() else { return Err("Usage: photo-develop out-dir max-edge file...".into()) };
     let edge: usize = edge.parse().map_err(|_| "Invalid size")?;
