@@ -51,7 +51,6 @@ data class Take(val uri: Uri, val name: String, val bytes: Long, val modified: L
 data class TakeCard(val thumb: Bitmap?, val info: ClipInfo?)
 
 private const val PREFS = "gallery"
-private const val KEY_TREE = "tree"
 
 internal object Thumbs {
     /** Pictures by size, not by count; what is known about a take stays. */
@@ -167,8 +166,12 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     // System bars are hidden app-wide (MainActivity): full-screen look.
     val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    var presetFor by remember { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(Unit) { SettingsClipboard.load(context); LibraryMarks.load(context) }
-    var tree by remember { mutableStateOf(prefs.getString(KEY_TREE, null)?.let(Uri::parse)) }
+    var folders by remember { mutableStateOf(LibraryFolders.list(context, PREFS)) }
+    var unavailable by remember { mutableStateOf(emptySet<Uri>()) }
+    var foldersSheet by remember { mutableStateOf(false) }
+    val tree = folders.firstOrNull()
     var takes by remember { mutableStateOf<List<Take>?>(tree?.let { Thumbs.listings[it.toString()] }) }
     var exportJobs by remember { mutableStateOf(false) }
     var libraryMenu by remember { mutableStateOf(false) }
@@ -203,9 +206,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
         if (uri != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                prefs.edit().putString(KEY_TREE, uri.toString()).apply()
-                takes = Thumbs.listings[uri.toString()]
-                tree = uri
+                folders = LibraryFolders.add(context, PREFS, uri)
                 refresh++
             }.onFailure { error = "Cannot access this folder. Please choose it again." }
         }
@@ -216,12 +217,15 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
             onOpen(uri)
         }
     }
-    LaunchedEffect(tree, refresh, SourceAliases.revision) {
-        val t = tree ?: return@LaunchedEffect
+    LaunchedEffect(folders, refresh, SourceAliases.revision) {
+        val all = folders
+        if (all.isEmpty()) { takes = null; return@LaunchedEffect }
         error = null
-        val result = withContext(Dispatchers.IO) { runCatching { listTakes(context, t) } }
-        result.onSuccess { takes = it; Thumbs.listings[t.toString()] = it }
-            .onFailure { error = "This folder is unavailable. Choose the folder again to restore access." }
+        val results = withContext(Dispatchers.IO) { all.associateWith { runCatching { listTakes(context, it) } } }
+        unavailable = results.filterValues { it.isFailure }.keys
+        if (unavailable.size == all.size) { error = "This folder is unavailable. Choose the folder again to restore access."; return@LaunchedEffect }
+        val list = results.values.flatMap { it.getOrDefault(emptyList()) }.distinctBy { it.uri }.sortedByDescending { it.modified }
+        takes = list; Thumbs.listings[all.first().toString()] = list
     }
     // Duration sort and the RAW/RGB/audio filters need each take's metadata:
     // loaded in the background (disk-cached after the first time) only then.
@@ -242,7 +246,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     }
     val filtered by remember { derivedStateOf {
         options.arrange(takes.orEmpty().filter { it.name.contains(query, ignoreCase = true) }, { LibraryMarks.of(it.uri.toString()) },
-            { it.uri.toString() in edited }, { t -> infos[t.uri.toString()]?.let { i -> setOfNotNull(if (i.rgb) "Binned RGB" else "Bayer RAW", "With audio".takeIf { _ -> i.hasAudio }) } },
+            { it.uri.toString() in edited }, { t -> infos[t.uri.toString()]?.let { i -> setOfNotNull(if (i.rgb) "Binned RGB" else "Bayer RAW", "With Audio".takeIf { _ -> i.hasAudio }) } },
             { it.name }, { it.modified }, { it.bytes }, { infos[it.uri.toString()]?.durationSeconds ?: -1.0 })
     } }
     @Composable fun Search(modifier: Modifier) {
@@ -257,12 +261,12 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.weight(1f), decorationBox = { field ->
                     Box {
-                        if (query.isEmpty()) Text("Search takes", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (query.isEmpty()) Text("Search Captures", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         field()
                     }
                 })
             if (query.isNotEmpty()) IconButton(onClick = { query = "" }, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Default.Close, "Clear search", Modifier.size(14.dp))
+                Icon(Icons.Default.Close, "Clear Search", Modifier.size(14.dp))
             }
         }
     }
@@ -273,7 +277,8 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
         }
     }
     val subtitle = if (tree == null) "Your footage. Ready to develop." else
-        "${takes?.size ?: 0} takes · ${tree?.lastPathSegment?.substringAfterLast(':') ?: "Selected folder"}"
+        "${takes?.size ?: 0} captures · ${if (folders.size == 1) LibraryFolders.name(folders[0]) else "${folders.size} folders"}" +
+            (if (unavailable.isNotEmpty()) " · ${unavailable.size} unavailable" else "")
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides if (landscape) 36.dp else 40.dp) {
     Scaffold(topBar = {
         Surface(color = MaterialTheme.colorScheme.surface) {
@@ -289,16 +294,16 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                     Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Open", fontSize = 12.sp)
                 }
                 Box {
-                    IconButton(onClick = { libraryMenu = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "Library options", Modifier.size(20.dp)) }
+                    IconButton(onClick = { libraryMenu = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "Library Options", Modifier.size(20.dp)) }
                     DropdownMenu(libraryMenu, { libraryMenu = false }) {
-                        DropdownMenuItem(text = { Text("Choose takes folder") }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
-                            onClick = { libraryMenu = false; pickFolder.launch(null) })
-                        DropdownMenuItem(text = { Text("Convert takes to CRAW Dense") }, leadingIcon = { Icon(Icons.Default.Archive, null) },
+                        DropdownMenuItem(text = { Text(if (folders.isEmpty()) "Choose Captures Folder" else "Captures Folders") }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
+                            onClick = { libraryMenu = false; if (folders.isEmpty()) pickFolder.launch(null) else foldersSheet = true })
+                        DropdownMenuItem(text = { Text("Convert Captures to CRAW Dense") }, leadingIcon = { Icon(Icons.Default.Archive, null) },
                             onClick = { libraryMenu = false; compactPicker = true })
-                        DropdownMenuItem(text = { Text("New editor preview") }, onClick = { libraryMenu = false; onNewEditor() })
-                        DropdownMenuItem(text = { Text("Appearance, about & licences") }, leadingIcon = { Icon(Icons.Default.Info, null) },
+                        DropdownMenuItem(text = { Text("New Editor Preview") }, onClick = { libraryMenu = false; onNewEditor() })
+                        DropdownMenuItem(text = { Text("Appearance, About & Licenses") }, leadingIcon = { Icon(Icons.Default.Info, null) },
                             onClick = { libraryMenu = false; about = true })
-                        DropdownMenuItem(text = { Text("Refresh library") }, enabled = tree != null,
+                        DropdownMenuItem(text = { Text("Refresh Library") }, enabled = tree != null,
                             leadingIcon = { Icon(Icons.Default.Refresh, null) }, onClick = { libraryMenu = false; refresh++ })
                     }
                 }
@@ -333,27 +338,27 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                         }
                         refresh++
                     }
-                } }, onReset = { resetSelected = true }, onDelete = { deleteSelected = true })
+                } }, onPreset = { presetFor = selected }, onReset = { resetSelected = true }, onDelete = { deleteSelected = true })
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     error != null -> Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Default.FolderOff, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
                         Text(error!!, Modifier.padding(vertical = 16.dp))
-                        Button(onClick = { pickFolder.launch(null) }) { Text("Choose folder") }
+                        Button(onClick = { pickFolder.launch(null) }) { Text("Choose Folder") }
                     }
                     tree == null -> Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                             Icon(Icons.Default.Movie, null, Modifier.padding(24.dp).size(48.dp), tint = MaterialTheme.colorScheme.primary)
                         }
-                        Text("Start with a take", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp))
-                        Text("Open a .craw file or choose the folder with your takes.", fontSize = 13.sp,
+                        Text("Start with a Capture", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp))
+                        Text("Open a .craw file or choose the folder with your captures.", fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                         Button(onClick = { pickFolder.launch(null) }, modifier = Modifier.padding(top = 20.dp)) {
-                            Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Choose takes folder")
+                            Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Choose Captures Folder")
                         }
                     }
                     takes == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    filtered.isEmpty() -> Text(if (options.filters > 0) "No takes match the filters" else if (query.isBlank()) "No .craw takes in this folder" else "No takes match “$query”",
+                    filtered.isEmpty() -> Text(if (options.filters > 0) "No captures match the filters" else if (query.isBlank()) "No .craw captures in this folder" else "No captures match “$query”",
                         Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else -> LazyVerticalGrid(columns = GridCells.Adaptive(listOf(110.dp, if (landscape) 240.dp else 170.dp, 320.dp)[options.size]),
                         contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -372,23 +377,25 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     }
     }
     if (exportJobs) com.matthew.crs.project.ExportPanel(onDismiss = { exportJobs = false })
+    if (foldersSheet) FoldersSheet("Captures Folders", folders, unavailable, onAdd = { foldersSheet = false; pickFolder.launch(null) },
+        onRemove = { folders = LibraryFolders.remove(context, PREFS, it); if (folders.isEmpty()) foldersSheet = false }, onDismiss = { foldersSheet = false })
     if (about) AboutSheet(onDismiss = { about = false })
-    if (sortSheet) GalleryOptionsSheet(options, GallerySort.entries, listOf("Bayer RAW", "Binned RGB", "With audio"),
+    if (sortSheet) GalleryOptionsSheet(options, GallerySort.entries, listOf("Bayer RAW", "Binned RGB", "With Audio"),
         onChange = { options = it; it.save(context, "takes") }, onDismiss = { sortSheet = false })
-    if (resetSelected) ConfirmDialog("Reset edits?", "The grades of ${selected.size} takes are removed. The recordings are not changed.", "Reset", { resetSelected = false }) {
+    if (resetSelected) ConfirmDialog("Reset Edits?", "The grades of ${selected.size} captures are removed. The recordings are not changed.", "Reset", { resetSelected = false }) {
         val keys = selected; selected = emptySet()
         scope.launch { withContext(Dispatchers.IO) { keys.forEach { RapidGradeStore.delete(context, it) } }; refresh++ }
     }
     if (deleteSelected) {
         val doomed = takes.orEmpty().filter { it.uri.toString() in selected }
-        ConfirmDialog("Delete ${doomed.size} takes?", "%.1f GB will be deleted from the folder. This cannot be undone.".format(doomed.sumOf { it.bytes } / 1e9), "Delete", { deleteSelected = false }) {
+        ConfirmDialog("Delete ${doomed.size} Captures?", "%.1f GB will be deleted from the folder. This cannot be undone.".format(doomed.sumOf { it.bytes } / 1e9), "Delete", { deleteSelected = false }) {
             selected = emptySet()
             scope.launch {
                 val failed = withContext(Dispatchers.IO) { doomed.filter { t -> runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, t.uri) }.getOrDefault(false).not() } }
                 val gone = (doomed - failed.toSet()).map { it.uri.toString() }
                 LibraryMarks.change(context, gone) { Mark() }
                 gone.forEach { Thumbs.cache.remove(it) }
-                if (failed.isNotEmpty()) deleteError = "Cannot delete ${failed.size} of ${doomed.size} takes."
+                if (failed.isNotEmpty()) deleteError = "Cannot delete ${failed.size} of ${doomed.size} captures."
                 refresh++
             }
         }
@@ -408,7 +415,22 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                 menuFor = null
                 val key = take.uri.toString()
                 RapidGradeStore.save(context, key, copied.grade())
-            } })
+            } },
+            onPreset = if (Thumbs.infos[take.uri.toString()]?.rgb == true) null else ({ menuFor = null; presetFor = setOf(take.uri.toString()) }))
+    }
+    presetFor?.let { keys ->
+        com.matthew.crs.rapidraw.PresetSheet({ presetFor = null }) { preset ->
+            presetFor = null; selected = emptySet()
+            scope.launch {
+                val failed = withContext(Dispatchers.IO) {
+                    // RGB takes are not graded.
+                    val bayer = takes.orEmpty().filter { it.uri.toString() in keys && card(context, it).info?.rgb == false }.map { it.uri.toString() }
+                    com.matthew.crs.rapidraw.EditPresets.applyTo(context, preset, bayer) + keys.size - bayer.size
+                }
+                if (failed > 0) android.widget.Toast.makeText(context, "The preset was not applied to $failed of ${keys.size} captures. Binned RGB captures are not graded.", android.widget.Toast.LENGTH_LONG).show()
+                refresh++
+            }
+        }
     }
     infoFor?.let { take -> TakeInfoSheet(take, Thumbs.infos[take.uri.toString()], onDismiss = { infoFor = null }) }
     exportFor?.let { take ->
@@ -420,18 +442,18 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
         AddToProjectDialog(take, onDismiss = { projectFor = null }, onAdded = { id -> projectFor = null; added = id })
     }
     added?.let { id ->
-        AlertDialog(onDismissRequest = { added = null }, title = { Text("Added to project") },
-            confirmButton = { TextButton(onClick = { added = null; onOpenProject(id) }) { Text("Open project") } },
-            dismissButton = { TextButton(onClick = { added = null }) { Text("Stay here") } })
+        AlertDialog(onDismissRequest = { added = null }, title = { Text("Added to Project") },
+            confirmButton = { TextButton(onClick = { added = null; onOpenProject(id) }) { Text("Open Project") } },
+            dismissButton = { TextButton(onClick = { added = null }) { Text("Stay Here") } })
     }
     deleteFor?.let { take ->
-        AlertDialog(onDismissRequest = { deleteFor = null }, title = { Text("Delete take?") },
+        AlertDialog(onDismissRequest = { deleteFor = null }, title = { Text("Delete Capture?") },
             text = { Text("“${take.name}” (%.1f GB) will be deleted from the folder. This cannot be undone.".format(take.bytes / 1e9)) },
             confirmButton = { TextButton(onClick = {
                 deleteFor = null
                 runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, take.uri) }
                     .onSuccess { Thumbs.cache.remove(take.uri.toString()); takes = takes?.filterNot { it.uri == take.uri }; refresh++ }
-                    .onFailure { deleteError = "Cannot delete this take. If the folder was chosen in an older version, choose it again (Library options) to allow changes." }
+                    .onFailure { deleteError = "Cannot delete this capture. If the folder was chosen in an older version, choose it again (Library Options) to allow changes." }
             }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleteFor = null }) { Text("Cancel") } })
     }
@@ -444,8 +466,8 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
         }
     }
     if (dngPicker) com.matthew.crs.project.LibraryTakesDialog(onDismiss = { dngPicker = false },
-        onPick = { dngPicker = false; dngUris = it }, onBrowse = { dngPicker = false; browseDng.launch(arrayOf("*/*")) }, title = "Select takes for CinemaDNG", action = "Select")
-    if(compactPicker) com.matthew.crs.project.LibraryTakesDialog(onDismiss={compactPicker=false},onPick={compactPicker=false;compactUris=it},onBrowse={compactPicker=false;browseCompact.launch(arrayOf("*/*"))},title="Select takes to convert",action="Select")
+        onPick = { dngPicker = false; dngUris = it }, onBrowse = { dngPicker = false; browseDng.launch(arrayOf("*/*")) }, title = "Select Captures for CinemaDNG", action = "Select")
+    if(compactPicker) com.matthew.crs.project.LibraryTakesDialog(onDismiss={compactPicker=false},onPick={compactPicker=false;compactUris=it},onBrowse={compactPicker=false;browseCompact.launch(arrayOf("*/*"))},title="Select Captures to Convert",action="Select")
     compactUris?.let {com.matthew.crs.project.CompactPanel(it,onDismiss={compactUris=null;refresh++})}
     dngUris?.let { com.matthew.crs.project.CinemaDngPanel(it, onDismiss = { dngUris = null }) }
 
@@ -462,7 +484,7 @@ private fun TakeTile(take: Take, options: GalleryOptions, selected: Boolean, onL
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     Column(Modifier.clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surface)
         .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-        .combinedClickable(onClick = onClick, onLongClickLabel = "Take actions", onLongClick = {
+        .combinedClickable(onClick = onClick, onLongClickLabel = "Capture Actions", onLongClick = {
             haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); onLongClick()
         })) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black), contentAlignment = Alignment.Center) {

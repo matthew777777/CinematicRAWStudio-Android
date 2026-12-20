@@ -32,11 +32,14 @@ object PhotoLibrary {
     /** View options with their filters, while the app runs. */
     internal var options: com.matthew.crs.GalleryOptions? = null
     private fun prefs(context: Context) = context.getSharedPreferences("photos", Context.MODE_PRIVATE)
-    fun folder(context: Context): Uri? = prefs(context).getString("tree", null)?.let(Uri::parse)
-    fun setFolder(context: Context, tree: Uri) {
+    fun folders(context: Context): List<Uri> = com.matthew.crs.LibraryFolders.list(context, "photos")
+    fun addFolder(context: Context, tree: Uri): List<Uri> {
         context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        prefs(context).edit().putString("tree", tree.toString()).apply()
+        return com.matthew.crs.LibraryFolders.add(context, "photos", tree)
     }
+    fun removeFolder(context: Context, tree: Uri): List<Uri> = com.matthew.crs.LibraryFolders.remove(context, "photos", tree)
+    /** Folders the last listing could not read. */
+    @Volatile var unavailable: Set<Uri> = emptySet(); private set
     private fun imports(context: Context): List<String> =
         JSONArray(prefs(context).getString("imports", "[]")).let { a -> List(a.length()) { a.getString(it) } }
     private fun saveImports(context: Context, uris: List<String>) =
@@ -51,10 +54,12 @@ object PhotoLibrary {
         return other.map { ProjectMedia.name(context, it) }
     }
 
-    /** Folder first on failure: the imports and frames stay available when the folder is gone. */
+    /** A folder that cannot be read is left out and noted in [unavailable]; the rest stay listed. */
     fun list(context: Context): Result<List<Photo>> = runCatching {
         val seen = HashSet<String>()
-        (frames(context) + imported(context) + (folder(context)?.let { inFolder(context, it) } ?: emptyList()))
+        val read = folders(context).associateWith { runCatching { inFolder(context, it) } }
+        unavailable = read.filterValues { it.isFailure }.keys
+        (frames(context) + imported(context) + read.values.flatMap { it.getOrDefault(emptyList()) })
             .filter { seen.add("${it.name}|${it.bytes}|${if (it.origin == PhotoOrigin.Frame) it.uri else ""}") }
             .sortedByDescending { it.modified }
     }
@@ -109,7 +114,7 @@ object PhotoLibrary {
             CrawClip.open(context, take)?.use { clip ->
                 android.os.ParcelFileDescriptor.open(part, android.os.ParcelFileDescriptor.MODE_CREATE or android.os.ParcelFileDescriptor.MODE_TRUNCATE or
                     android.os.ParcelFileDescriptor.MODE_READ_WRITE).use { check(clip.writeOriginalDng(index, it.fd)) { "Cannot read frame ${index + 1}" } }
-            } ?: error("Cannot open the take")
+            } ?: error("Cannot open the capture")
             RapidGradeStore.save(context, uri.toString(), grade)
             check(part.renameTo(file)) { "Cannot store the photo" }
         } finally { part.delete() }

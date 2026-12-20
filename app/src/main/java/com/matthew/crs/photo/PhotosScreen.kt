@@ -23,6 +23,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.matthew.crs.*
+import com.matthew.crs.rapidraw.EditPresets
+import com.matthew.crs.rapidraw.PresetSheet
 import com.matthew.crs.rapidraw.RapidGradeStore
 import kotlinx.coroutines.*
 
@@ -32,7 +34,8 @@ import kotlinx.coroutines.*
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var photos by remember { mutableStateOf(PhotoLibrary.latest) }
-    var folder by remember { mutableStateOf(PhotoLibrary.folder(context)) }
+    var folders by remember { mutableStateOf(PhotoLibrary.folders(context)) }
+    var foldersSheet by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -47,6 +50,7 @@ import kotlinx.coroutines.*
     var deleteSelected by remember { mutableStateOf(false) }
     var resetSelected by remember { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(selected.isNotEmpty()) { selected = emptySet() }
+    var presetFor by remember { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(Unit) { SettingsClipboard.load(context); LibraryMarks.load(context) }
     LaunchedEffect(options) { PhotoLibrary.options = options }
     fun type(photo: Photo) = if (photo.origin == PhotoOrigin.Frame) "Frame" else photo.name.substringAfterLast('.').uppercase()
@@ -57,8 +61,10 @@ import kotlinx.coroutines.*
         options.arrange(photos.orEmpty().filter { it.name.contains(query, ignoreCase = true) }, { LibraryMarks.of(it.uri.toString()) },
             { it.uri.toString() in edited }, { setOf(type(it)) }, { it.name }, { it.modified }, { it.bytes })
     } }
-    LaunchedEffect(folder, refresh) {
+    LaunchedEffect(folders, refresh) {
         val found = withContext(Dispatchers.IO) { PhotoLibrary.list(context) }
+        val missing = PhotoLibrary.unavailable.size
+        message = if (missing == 0) null else if (missing == 1) "One photo folder is unavailable. Remove it and add it again (Photo Options → Photo Folders)." else "$missing photo folders are unavailable. Remove them and add them again (Photo Options → Photo Folders)."
         photos = found.getOrElse {
             message = "The photo folder is unavailable. Choose it again to see its photos."
             withContext(Dispatchers.IO) { PhotoLibrary.listWithoutFolder(context) }
@@ -74,8 +80,8 @@ import kotlinx.coroutines.*
         }
     }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) runCatching { PhotoLibrary.setFolder(context, uri) }
-            .onSuccess { folder = uri; message = null; refresh++ }.onFailure { message = "Cannot access this folder. Please choose it again." }
+        if (uri != null) runCatching { PhotoLibrary.addFolder(context, uri) }
+            .onSuccess { folders = it; message = null; refresh++ }.onFailure { message = "Cannot access this folder. Please choose it again." }
     }
     val saveCopy = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/x-adobe-dng")) { target ->
         val photo = copying; copying = null
@@ -96,12 +102,12 @@ import kotlinx.coroutines.*
             }
             FilledTonalButton(import) { Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Import") }
             IconButton({ optionsSheet = true }) {
-                BadgedBox({ if (options.filters > 0) Badge { Text("${options.filters}") } }) { Icon(Icons.Default.FilterList, "View options") }
+                BadgedBox({ if (options.filters > 0) Badge { Text("${options.filters}") } }) { Icon(Icons.Default.FilterList, "View Options") }
             }
             Box {
-                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Photo options") }
+                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Photo Options") }
                 DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem({ Text(if (folder == null) "Choose photo folder" else "Change photo folder") }, { menu = false; pickFolder.launch(folder) }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) })
+                    DropdownMenuItem({ Text(if (folders.isEmpty()) "Choose Photo Folder" else "Photo Folders") }, { menu = false; if (folders.isEmpty()) pickFolder.launch(null) else foldersSheet = true }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) })
                     DropdownMenuItem({ Text("Refresh") }, { menu = false; refresh++ }, leadingIcon = { Icon(Icons.Default.Refresh, null) })
                 }
             }
@@ -117,23 +123,23 @@ import kotlinx.coroutines.*
                 onPaste = SettingsClipboard.copied?.let { copied -> {
                     val keys = selected; selected = emptySet()
                     scope.launch { withContext(Dispatchers.IO) { keys.forEach { RapidGradeStore.save(context, it, copied.grade()); PhotoThumbs.forget(context, Uri.parse(it)) } } }
-                } }, onReset = { resetSelected = true },
+                } }, onPreset = { presetFor = selected }, onReset = { resetSelected = true },
                 // Photos of the folder belong to the folder.
                 onDelete = if (photos.orEmpty().any { it.uri.toString() in selected && it.origin == PhotoOrigin.Folder }) null else ({ deleteSelected = true }))
             else if (!photos.isNullOrEmpty()) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp), singleLine = true,
-                placeholder = { Text("Search photos") }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Clear search") } })
+                placeholder = { Text("Search Photos") }, leadingIcon = { Icon(Icons.Default.Search, null) },
+                trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Close, "Clear Search") } })
             val list = photos
             when {
                 list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 list.isEmpty() -> Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
                     Icon(Icons.Default.PhotoCamera, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("Edit RAW photos", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
-                    Text("Import DNG, CR3, NEF, ARW, RAF and other camera files, or open a take and choose “Edit frame as photo”.",
+                    Text("Edit RAW Photos", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
+                    Text("Import DNG, CR3, NEF, ARW, RAF and other camera files, or open a capture and choose “Edit Frame as Photo”.",
                         Modifier.padding(top = 8.dp, bottom = 20.dp).widthIn(max = 360.dp), textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(import) { Text("Import photos") }
-                    TextButton({ pickFolder.launch(null) }) { Text("Choose photo folder") }
+                    Button(import) { Text("Import Photos") }
+                    TextButton({ pickFolder.launch(null) }) { Text("Choose Photo Folder") }
                 }
                 shown.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text(if (options.filters > 0) "No photos match the filters" else "No photos match “$query”", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 else -> LazyVerticalGrid(GridCells.Adaptive(listOf(80.dp, 112.dp, 180.dp)[options.size]), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
@@ -154,26 +160,27 @@ import kotlinx.coroutines.*
                 MarkEditor(listOf(photo.uri.toString()))
                 SheetAction(Icons.Default.Tune, "Edit", { actions = null; onOpen(photo.uri) })
                 SheetAction(Icons.Default.CheckCircle, "Select", { actions = null; selected = setOf(photo.uri.toString()) })
-                SettingsClipboard.copied?.let { copied -> SheetAction(Icons.Default.ContentPaste, "Paste settings", {
+                SettingsClipboard.copied?.let { copied -> SheetAction(Icons.Default.ContentPaste, "Paste Settings", {
                     actions = null
                     scope.launch { withContext(Dispatchers.IO) { RapidGradeStore.save(context, photo.uri.toString(), copied.grade()); PhotoThumbs.forget(context, photo.uri) } }
                 }) }
+                SheetAction(Icons.Default.AutoAwesome, "Apply Preset", { actions = null; presetFor = setOf(photo.uri.toString()) })
                 if (photo.origin == PhotoOrigin.Frame) SheetAction(Icons.Default.Save, "Save DNG", { actions = null; copying = photo; saveCopy.launch(photo.name) })
                 SheetAction(Icons.Default.Info, "Info", { actions = null; info = photo })
                 if (photo.origin != PhotoOrigin.Folder) SheetAction(Icons.Default.DeleteOutline,
-                    if (photo.origin == PhotoOrigin.Frame) "Delete photo" else "Remove from Photos", { actions = null; remove = photo }, danger = true)
+                    if (photo.origin == PhotoOrigin.Frame) "Delete Photo" else "Remove from Photos", { actions = null; remove = photo }, danger = true)
             }
         }
     }
     if (optionsSheet) GalleryOptionsSheet(options, GallerySort.entries - GallerySort.Length, photos.orEmpty().map(::type).distinct().sorted(),
         onChange = { options = it; it.save(context, "photos") }, onDismiss = { optionsSheet = false })
-    if (resetSelected) ConfirmDialog("Reset edits?", "The edits of ${selected.size} photos are removed. The files are not changed.", "Reset", { resetSelected = false }) {
+    if (resetSelected) ConfirmDialog("Reset Edits?", "The edits of ${selected.size} photos are removed. The files are not changed.", "Reset", { resetSelected = false }) {
         val keys = selected; selected = emptySet()
         scope.launch { withContext(Dispatchers.IO) { keys.forEach { RapidGradeStore.delete(context, it); PhotoThumbs.forget(context, Uri.parse(it)) } } }
     }
     if (deleteSelected) {
         val doomed = photos.orEmpty().filter { it.uri.toString() in selected }; val frames = doomed.count { it.origin == PhotoOrigin.Frame }
-        ConfirmDialog("Remove ${doomed.size} photos?", (if (frames > 0) "$frames taken out of takes are deleted with their edits. " else "") +
+        ConfirmDialog("Remove ${doomed.size} Photos?", (if (frames > 0) "$frames taken out of captures are deleted with their edits. " else "") +
             (if (frames < doomed.size) "Imported files stay where they are." else ""), "Remove", { deleteSelected = false }) {
             selected = emptySet()
             scope.launch {
@@ -183,11 +190,22 @@ import kotlinx.coroutines.*
             }
         }
     }
+    presetFor?.let { keys ->
+        PresetSheet({ presetFor = null }) { preset ->
+            presetFor = null; selected = emptySet()
+            scope.launch {
+                val failed = withContext(Dispatchers.IO) { EditPresets.applyTo(context, preset, keys).also { keys.forEach { PhotoThumbs.forget(context, Uri.parse(it)) } } }
+                message = if (failed == 0) null else "Cannot apply the preset to $failed of ${keys.size} photos."
+            }
+        }
+    }
+    if (foldersSheet) FoldersSheet("Photo Folders", folders, PhotoLibrary.unavailable, onAdd = { foldersSheet = false; pickFolder.launch(null) },
+        onRemove = { folders = PhotoLibrary.removeFolder(context, it); if (folders.isEmpty()) foldersSheet = false }, onDismiss = { foldersSheet = false })
     info?.let { PhotoInfoSheet(it) { info = null } }
     remove?.let { photo ->
         val frame = photo.origin == PhotoOrigin.Frame
-        AlertDialog({ remove = null }, title = { Text(if (frame) "Delete photo?" else "Remove from Photos?") },
-            text = { Text(if (frame) "This photo and its edits are deleted. The take it came from stays." else "The file itself stays where it is.") },
+        AlertDialog({ remove = null }, title = { Text(if (frame) "Delete Photo?" else "Remove from Photos?") },
+            text = { Text(if (frame) "This photo and its edits are deleted. The capture it came from stays." else "The file itself stays where it is.") },
             confirmButton = { TextButton({
                 remove = null
                 scope.launch {
@@ -209,7 +227,7 @@ import kotlinx.coroutines.*
         failed = value == null
     }
     Box(Modifier.aspectRatio(1f).then(if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)) else Modifier).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-        .combinedClickable(onClickLabel = "Edit ${photo.name}", onLongClickLabel = "Photo actions", onLongClick = onLongClick, onClick = onClick), contentAlignment = Alignment.Center) {
+        .combinedClickable(onClickLabel = "Edit ${photo.name}", onLongClickLabel = "Photo Actions", onLongClick = onLongClick, onClick = onClick), contentAlignment = Alignment.Center) {
         val picture = thumb
         if (picture != null) Image(picture.asImageBitmap(), photo.name, Modifier.fillMaxSize().padding(if (selected) 3.dp else 0.dp), contentScale = if (options.whole) ContentScale.Fit else ContentScale.Crop)
         else if (failed) Icon(Icons.Default.BrokenImage, photo.name, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -237,16 +255,16 @@ import kotlinx.coroutines.*
                 SheetGroup("PICTURE")
                 SheetRow("Resolution", "${i.width} × ${i.height} (%.1f MP)".format(i.megapixels))
                 SheetRow("Sensor", i.sensor)
-                if (photo.bytes > 0) SheetRow("File size", "%.1f MB".format(photo.bytes / 1e6))
+                if (photo.bytes > 0) SheetRow("File Size", "%.1f MB".format(photo.bytes / 1e6))
                 SheetGroup("CAPTURE")
                 if (i.camera.isNotBlank()) SheetRow("Camera", i.camera)
                 if (i.lens.isNotBlank()) SheetRow("Lens", i.lens)
                 i.iso?.let { SheetRow("ISO", "$it") }
                 i.exposureSeconds?.let { SheetRow("Shutter", shutter(it)) }
                 i.aperture?.let { SheetRow("Aperture", "f/%.1f".format(it)) }
-                i.focalLength?.let { SheetRow("Focal length", "%.0f mm".format(it)) }
+                i.focalLength?.let { SheetRow("Focal Length", "%.0f mm".format(it)) }
                 i.taken?.let { SheetRow("Taken", it) }
-                SheetRow("As-shot white", "%.0f K".format(i.temperature))
+                SheetRow("As-Shot White", "%.0f K".format(i.temperature))
             }
         }
     }
