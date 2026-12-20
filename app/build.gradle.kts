@@ -13,9 +13,10 @@ android {
         applicationId = providers.gradleProperty("crsApplicationId").orElse("com.matthew.crs").get()
         minSdk = 30
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8.0"
-        testInstrumentationRunner = "com.matthew.crs.ProjectInstrumentation"
+        versionCode = 9
+        versionName = "0.9.0"
+        // -PtestRunner=androidx.test.runner.AndroidJUnitRunner for the JUnit device tests (Firebase Test Lab runs only those).
+        testInstrumentationRunner = (project.findProperty("testRunner") as String?) ?: "com.matthew.crs.ProjectInstrumentation"
         // As RawLens: 64- and 32-bit ARM, so every device that runs RawLens runs this app.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_shared") } }
@@ -83,5 +84,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
     implementation("androidx.documentfile:documentfile:1.1.0")
     testImplementation("junit:junit:4.13.2")
+    // Device tests Firebase Test Lab can run (it needs a JUnit runner); ProjectInstrumentation stays the default.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
 }
