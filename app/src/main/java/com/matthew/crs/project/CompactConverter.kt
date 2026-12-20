@@ -9,16 +9,16 @@ import kotlinx.coroutines.*
 
 object CompactConverter {
     fun prepare(context: Context,uri: Uri,grant: Uri?=null): Pair<SequenceProject,Uri> {
-        check(SourceAliases.resolve(context,uri)==uri) {"This original has already been replaced; select the converted take in Library"}
+        check(SourceAliases.resolve(context,uri)==uri) {"This original has already been replaced; select the converted capture in Library"}
         val parent=CrawSiblingFiles.find(context,uri,grant)
         val name=ProjectMedia.name(context,uri)
         val source=CrawClip.open(context,uri)?.use {c ->val i=c.info
-            require(!i.recovered && i.frames>0) {"Repair incomplete/recovered takes before converting"}
+            require(!i.recovered && i.frames>0) {"Repair incomplete/recovered captures before converting"}
             // Some complete takes record video.fps_num 0 (burst captures). The conversion never uses the rate, so fall back to 30 for the timeline.
             val fps=if(i.fps>0) i.fps else 30.0
             SourceAsset(uri=uri.toString(),name=name,kind=AssetKind.CRAW,durationUs=(i.frames*1_000_000.0/fps).toLong(),
                 width=i.width,height=i.height,frames=i.frames,fps=fps,hasAudio=i.hasAudio,rgb=i.rgb)
-        } ?: error("Cannot open the original take")
+        } ?: error("Cannot open the original capture")
         // This snapshot identifies the whole take; compaction never bakes timeline trims/grades.
         return SequenceProject(name=name.substringBeforeLast('.'),rate=FrameRate.fromFps(source.fps)).append(source) to parent.parent
     }
@@ -34,8 +34,8 @@ object CompactConverter {
             context.contentResolver.openFileDescriptor(directory.readableUri(original),"r")?.use {input ->
                 context.contentResolver.openFileDescriptor(partial,"rw")?.use {output ->
                     CompactNative.run(input.fd,output.fd,false) {f,p ->progress(f*.85f,p)}
-                } ?: error("Cannot write the converted take")
-            } ?: error("Cannot read original take")
+                } ?: error("Cannot write the converted capture")
+            } ?: error("Cannot read original capture")
             currentCoroutineContext().ensureActive()
             val (published,name)=directory.publish(partial,original,source.name);owned=published
             withContext(Dispatchers.Main) {ExportQueue.update(context,job.id) {it.copy(partialUri=published.toString())}}
@@ -56,7 +56,7 @@ object CompactConverter {
         val report=context.contentResolver.openFileDescriptor(readable,"r")?.use {source ->
             context.contentResolver.openFileDescriptor(output,"r")?.use {target ->CompactNative.run(source.fd,target.fd,true,progress)}
                 ?: error("Verified copy is no longer readable")
-        } ?: error("Original take is no longer readable")
+        } ?: error("Original capture is no longer readable")
         return CompactResult.verified(report,output.toString(),name)
     }
     suspend fun removeOriginal(context: Context,job: ExportJob,committing: suspend ()->Unit) {
@@ -65,12 +65,12 @@ object CompactConverter {
         val target=Uri.parse(result.uri)
         // Re-read actual files, not aliases, immediately before the explicit deletion.
         val checked=verify(context,original,target,result.name,Uri.parse(job.destination)) {_,_ ->}
-        require(checked.frames==result.frames && checked.chunks==result.chunks && checked.sourceBytes==result.sourceBytes && checked.outputBytes==result.outputBytes) {"A take changed since conversion; original was kept"}
+        require(checked.frames==result.frames && checked.chunks==result.chunks && checked.sourceBytes==result.sourceBytes && checked.outputBytes==result.outputBytes) {"A capture changed since conversion; original was kept"}
         currentCoroutineContext().ensureActive();committing();currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {
             RapidGradeStore.copy(context,original.toString(),result.uri)
             SourceAliases.replace(context,original,target)
-            check(CrawSiblingFiles.delete(context,CrawSiblingFiles.find(context,original,Uri.parse(job.destination)).readableUri(original))) {"Could not remove original; both takes are kept"}
+            check(CrawSiblingFiles.delete(context,CrawSiblingFiles.find(context,original,Uri.parse(job.destination)).readableUri(original))) {"Could not remove original; both captures are kept"}
             withContext(Dispatchers.Main) {SourceAliases.refreshLibrary()}
         }
     }

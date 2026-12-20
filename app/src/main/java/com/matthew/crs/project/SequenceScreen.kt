@@ -53,7 +53,7 @@ fun SequenceScreen(id: String, onBack: () -> Unit) {
     val initial = loaded
     if (initial == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (error == null) CircularProgressIndicator() else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(error!!); TextButton(onClick = onBack) { Text("Back to projects") }
+            Text(error!!); TextButton(onClick = onBack) { Text("Back to Projects") }
         }
     } else {
         val session = remember(id) { ProjectSession(context.applicationContext, initial) }
@@ -135,15 +135,15 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
             Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(end = 16.dp)
                 .height(if (landscape) 36.dp else 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, enabled = !s.importing) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to projects") }
+                IconButton(onClick = onBack, enabled = !s.importing) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to Projects") }
                 Column(Modifier.weight(1f).clickable { rename = true }) {
                     Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                     if (!landscape) Text(if (s.saved) "PROJECT · SAVED" else "PROJECT · SAVING…", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = { s.undo() }, enabled = s.undo.isNotEmpty() && !ExportQueue.running) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo timeline edit") }
-                IconButton(onClick = { s.redo() }, enabled = s.redo.isNotEmpty() && !ExportQueue.running) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo timeline edit") }
-                IconButton(onClick = { s.player.pause(); export = true }, enabled = p.clips.isNotEmpty() && !s.importing) { Icon(Icons.Default.FileUpload, "Export sequence") }
-                IconToggleButton(inspect, { inspect = it }) { Icon(Icons.Default.Tune, "Toggle clip inspector") }
+                IconButton(onClick = { s.undo() }, enabled = s.undo.isNotEmpty() && !ExportQueue.running) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo Timeline Edit") }
+                IconButton(onClick = { s.redo() }, enabled = s.redo.isNotEmpty() && !ExportQueue.running) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo Timeline Edit") }
+                IconButton(onClick = { s.player.pause(); export = true }, enabled = p.clips.isNotEmpty() && !s.importing) { Icon(Icons.Default.FileUpload, "Export Sequence") }
+                IconToggleButton(inspect, { inspect = it }) { Icon(Icons.Default.Tune, "Toggle Clip Inspector") }
             }
         }
     }) { pad ->
@@ -214,20 +214,20 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                     }
                     Row(Modifier.fillMaxWidth().height(36.dp).background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(timecode(s.player.index.toInt(), p.rate.fps), fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { s.player.seek(s.player.index - 1) }, enabled = s.player.index > 0, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.SkipPrevious, "Previous sequence frame", Modifier.size(18.dp)) }
+                        IconButton(onClick = { s.player.seek(s.player.index - 1) }, enabled = s.player.index > 0, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.SkipPrevious, "Previous Sequence Frame", Modifier.size(18.dp)) }
                         FilledIconButton(onClick = { if (s.player.playing) s.player.pause() else s.player.play() }, enabled = p.clips.isNotEmpty() && !ExportQueue.running && !s.importing,
-                            modifier = Modifier.size(28.dp)) { Icon(if (s.player.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (s.player.playing) "Pause sequence" else "Play sequence") }
-                        IconButton(onClick = { s.player.seek(s.player.index + 1) }, enabled = s.player.index < p.frameCount - 1, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.SkipNext, "Next sequence frame", Modifier.size(18.dp)) }
+                            modifier = Modifier.size(28.dp)) { Icon(if (s.player.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (s.player.playing) "Pause Sequence" else "Play Sequence") }
+                        IconButton(onClick = { s.player.seek(s.player.index + 1) }, enabled = s.player.index < p.frameCount - 1, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.SkipNext, "Next Sequence Frame", Modifier.size(18.dp)) }
                         if (graded != null) CompareButton(grading, Modifier.size(32.dp))
                         Text(timecode((p.frameCount - 1).coerceAtLeast(0).toInt(), p.rate.fps), fontSize = 10.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
                         if (landscape) {
-                            IconButton(onClick = { library = true }, enabled = !s.importing && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Add, "Takes", Modifier.size(18.dp)) }
+                            IconButton(onClick = { library = true }, enabled = !s.importing && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Add, "Captures", Modifier.size(18.dp)) }
                             IconButton(onClick = { addAudio.launch(arrayOf("audio/*")) }, enabled = !s.importing && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.AudioFile, "Audio", Modifier.size(18.dp)) }
-                            IconButton(onClick = { selected?.let { c -> s.edit { it.split(c.id, p.rate.time(s.player.index)) } } }, enabled = selected != null && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.ContentCut, "Split at playhead", Modifier.size(18.dp)) }
+                            IconButton(onClick = { selected?.let { c -> s.edit { it.split(c.id, p.rate.time(s.player.index)) } } }, enabled = selected != null && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.ContentCut, "Split at Playhead", Modifier.size(18.dp)) }
                         }
                     }
                     if (!landscape) Row(Modifier.fillMaxWidth().height(36.dp).background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { library = true }, enabled = !s.importing && !ExportQueue.running) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Text("Takes", fontSize = 11.sp) }
+                        TextButton(onClick = { library = true }, enabled = !s.importing && !ExportQueue.running) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Text("Captures", fontSize = 11.sp) }
                         TextButton(onClick = { addAudio.launch(arrayOf("audio/*")) }, enabled = !s.importing && !ExportQueue.running) { Icon(Icons.Default.AudioFile, null, Modifier.size(16.dp)); Text("Audio", fontSize = 11.sp) }
                         var chooseTrack by remember { mutableStateOf(false) }
                         Box {
@@ -238,7 +238,7 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                         }
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { selected?.let { c -> s.edit { it.split(c.id, p.rate.time(s.player.index)) } } }, enabled = selected != null && !ExportQueue.running,
-                            modifier = Modifier.size(32.dp)) { Icon(Icons.Default.ContentCut, "Split at playhead", Modifier.size(18.dp)) }
+                            modifier = Modifier.size(32.dp)) { Icon(Icons.Default.ContentCut, "Split at Playhead", Modifier.size(18.dp)) }
                     }
                     if (landscape) Timeline()
                 }
@@ -281,7 +281,7 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
     if (library) LibraryTakesDialog(onDismiss = { library = false }, onPick = { library = false; import(it, false) }, onBrowse = { library = false; addVideo.launch(arrayOf("*/*")) })
     if (export) ExportPanel(prepare = { s.project }, beforeStart = { s.player.pause() }, onDismiss = { export = false })
     s.error?.let { message -> AlertDialog(onDismissRequest = { s.error = null }, title = { Text("Project") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { s.error = null }) { Text("OK") } }) }
-    if (rename) AlertDialog(onDismissRequest = { rename = false }, title = { Text("Project name") }, text = { OutlinedTextField(title, { title = it }, singleLine = true) },
+    if (rename) AlertDialog(onDismissRequest = { rename = false }, title = { Text("Project Name") }, text = { OutlinedTextField(title, { title = it }, singleLine = true) },
         confirmButton = { TextButton(onClick = { s.edit { it.copy(name = title.trim()) }; rename = false }) { Text("Save") } },
         dismissButton = { TextButton(onClick = { rename = false }) { Text("Cancel") } })
 }
@@ -295,14 +295,14 @@ private fun ClipInspector(s: ProjectSession, tools: GradeTools, setGrade: (Strin
     var resetGrade by remember(c.id) { mutableStateOf(false) }
     Column(modifier.background(MaterialTheme.colorScheme.surface)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { grade = false }, modifier = Modifier.weight(1f)) { Text(if (audio) "Audio clip" else "Clip", color = if (!grade) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+            TextButton(onClick = { grade = false }, modifier = Modifier.weight(1f)) { Text(if (audio) "Audio Clip" else "Clip", color = if (!grade) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
             if (!audio) TextButton(onClick = { grade = true }, modifier = Modifier.weight(1f)) { Text("Grade", color = if (grade) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
             if (grade && !audio) IconButton(onClick = { resetGrade = true }, enabled = !ExportQueue.running) {
-                Icon(Icons.Default.RestartAlt, "Reset all of this clip's grade")
+                Icon(Icons.Default.RestartAlt, "Reset All of This Clip's Grade")
             }
             if (onExpand != null) IconButton(onClick = { onExpand(!expanded) }) {
                 Icon(if (expanded) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
-                    if (expanded) "Show the timeline again" else "Enlarge the inspector")
+                    if (expanded) "Show the Timeline Again" else "Enlarge the Inspector")
             }
         }
         if (grade && !audio) {
@@ -322,33 +322,33 @@ private fun ClipInspector(s: ProjectSession, tools: GradeTools, setGrade: (Strin
             var sourceIn by remember(c.id, c.inUs) { mutableStateOf(p.rate.frame(c.inUs).toString()) }
             var sourceOut by remember(c.id, c.inUs, c.durationUs) { mutableStateOf(p.rate.frame(c.inUs + c.durationUs).toString()) }
             var position by remember(c.id, c.startUs) { mutableStateOf(p.rate.frame(c.startUs).toString()) }
-            OutlinedTextField(position, { position = it }, label = { Text("Timeline start · frame", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-            OutlinedTextField(sourceIn, { sourceIn = it }, label = { Text("Source in · frame", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-            OutlinedTextField(sourceOut, { sourceOut = it }, label = { Text("Source out · exclusive", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            OutlinedTextField(position, { position = it }, label = { Text("Timeline Start · Frame", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            OutlinedTextField(sourceIn, { sourceIn = it }, label = { Text("Source in · Frame", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            OutlinedTextField(sourceOut, { sourceOut = it }, label = { Text("Source Out · Exclusive", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
             Text("Frame numbers use the project rate. Linked picture and sound move together.", fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = {
                 val inside = sourceIn.toLongOrNull(); val outside = sourceOut.toLongOrNull(); val at = position.toLongOrNull()
                 if (inside == null || outside == null || at == null || inside < 0 || outside <= inside || at < 0) s.error = "Enter valid non-negative frame numbers; source out must follow source in."
                 else s.edit { it.trim(c.id, p.rate.time(inside), p.rate.time(outside)).move(c.id, p.rate.time(at)) }
-            }, enabled = !ExportQueue.running, modifier = Modifier.fillMaxWidth()) { Text("Apply trim & position") }
+            }, enabled = !ExportQueue.running, modifier = Modifier.fillMaxWidth()) { Text("Apply Trim & Position") }
             if (audio) {
                 var gain by remember(c.id, c.gain) { mutableFloatStateOf(c.gain) }
-                Text("Clip volume · %.0f%%".format(gain * 100), fontSize = 12.sp)
-                Slider(gain, { gain = it }, valueRange = 0f..2f, onValueChangeFinished = {
+                Text("Clip Volume · %.0f%%".format(gain * 100), fontSize = 12.sp)
+                StudioSlider(gain, { gain = it }, valueRange = 0f..2f, onValueChangeFinished = {
                     s.edit { project -> project.copy(clips = project.clips.map { if (it.id == c.id) it.copy(gain = gain) else it }) }
                 }, enabled = !ExportQueue.running)
-                Text("Audio track", fontSize = 12.sp)
+                Text("Audio Track", fontSize = 12.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) { p.tracks.filter { it.kind == TrackKind.AUDIO }.forEach { t ->
                     FilterChip(selected = c.trackId == t.id, onClick = { s.edit { project -> project.copy(clips = project.clips.map { if (it.id == c.id) it.copy(trackId = t.id) else it }) } }, enabled = !ExportQueue.running,
                         label = { Text(t.name.substringBefore(" ·"), fontSize = 11.sp) })
                 } }
             }
-            TextButton(onClick = { relink(asset) }, enabled = !s.importing && !ExportQueue.running) { Text("Relink source") }
-            TextButton(onClick = { s.edit { it.remove(c.id) } }, enabled = !ExportQueue.running) { Text("Remove linked clip", color = MaterialTheme.colorScheme.error) }
+            TextButton(onClick = { relink(asset) }, enabled = !s.importing && !ExportQueue.running) { Text("Relink Source") }
+            TextButton(onClick = { s.edit { it.remove(c.id) } }, enabled = !ExportQueue.running) { Text("Remove Linked Clip", color = MaterialTheme.colorScheme.error) }
             Spacer(Modifier.height(16.dp))
         }
     }
-    if (resetGrade) AlertDialog(onDismissRequest = { resetGrade = false }, title = { Text("Reset clip adjustments?") },
+    if (resetGrade) AlertDialog(onDismissRequest = { resetGrade = false }, title = { Text("Reset Clip Adjustments?") },
         text = { Text("Restore this clip’s original settings. You can undo this change.") },
         confirmButton = { TextButton(onClick = { s.edit { project -> project.copy(clips = project.clips.map { if (it.id == c.id) it.copy(grade = RapidGradeSnapshot(), legacyGrade = null) else it }) }; resetGrade = false }) { Text("Reset") } },
         dismissButton = { TextButton(onClick = { resetGrade = false }) { Text("Cancel") } })
@@ -356,21 +356,21 @@ private fun ClipInspector(s: ProjectSession, tools: GradeTools, setGrade: (Strin
 }
 
 @Composable
-internal fun LibraryTakesDialog(onDismiss: () -> Unit, onPick: (List<Uri>) -> Unit, onBrowse: () -> Unit, title: String = "Add RAW takes", action: String = "Add") {
+internal fun LibraryTakesDialog(onDismiss: () -> Unit, onPick: (List<Uri>) -> Unit, onBrowse: () -> Unit, title: String = "Add RAW Captures", action: String = "Add") {
     val context = LocalContext.current
     var takes by remember { mutableStateOf<List<Take>?>(null) }
     val selected = remember { mutableStateListOf<String>() }
     LaunchedEffect(Unit) {
         takes = withContext(Dispatchers.IO) {
-            context.getSharedPreferences("gallery", 0).getString("tree", null)?.let { runCatching { listTakes(context, Uri.parse(it)) }.getOrDefault(emptyList()) } ?: emptyList()
+            com.matthew.crs.LibraryFolders.list(context, "gallery").flatMap { runCatching { listTakes(context, it) }.getOrDefault(emptyList()) }.distinctBy { it.uri }.sortedByDescending { it.modified }
         }
     }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
         Column(Modifier.heightIn(max = 360.dp)) {
-            TextButton(onClick = onBrowse) { Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)); Text("Browse files") }
+            TextButton(onClick = onBrowse) { Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)); Text("Browse Files") }
             val list = takes
             if (list == null) CircularProgressIndicator()
-            else if (list.isEmpty()) Text("Choose .craw files with Browse files.")
+            else if (list.isEmpty()) Text("Choose .craw files with Browse Files.")
             else Column(Modifier.verticalScroll(rememberScrollState())) { list.forEach { take ->
                 Row(Modifier.fillMaxWidth().clickable { if (!selected.remove(take.uri.toString())) selected.add(take.uri.toString()) }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(selected.contains(take.uri.toString()), null)
@@ -378,6 +378,6 @@ internal fun LibraryTakesDialog(onDismiss: () -> Unit, onPick: (List<Uri>) -> Un
                 }
             } }
         }
-    }, confirmButton = { TextButton(onClick = { onPick(takes.orEmpty().filter { it.uri.toString() in selected }.map { it.uri }) }, enabled = selected.isNotEmpty()) { Text("$action ${selected.size} takes") } },
+    }, confirmButton = { TextButton(onClick = { onPick(takes.orEmpty().filter { it.uri.toString() in selected }.map { it.uri }) }, enabled = selected.isNotEmpty()) { Text("$action ${selected.size} captures") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }

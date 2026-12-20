@@ -30,12 +30,12 @@ object FrameStills {
         val edge = if (sample.asset.kind == AssetKind.PHOTO) photoEdge(context, sample.asset) else 0
         return when (format) {
             StillFormat.DNG -> {
-                require(sample.asset.kind == AssetKind.CRAW) { "Only CRAW takes have an original RAW frame" }
+                require(sample.asset.kind == AssetKind.CRAW) { "Only CRAW captures have an original RAW frame" }
                 CrawClip.open(context, Uri.parse(sample.asset.uri))?.use { clip ->
                     resolver.openFileDescriptor(destination, "w")?.use { fd ->
                         check(clip.writeOriginalDng(sample.sourceFrame, fd.fd)) { "Cannot write the DNG frame" }
                     } ?: error("Cannot open the destination")
-                } ?: error("Cannot open the take")
+                } ?: error("Cannot open the capture")
                 null
             }
             StillFormat.JPEG, StillFormat.JXL -> {

@@ -5,22 +5,27 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** Light, dark, or whatever the system uses. Kept in the "appearance" preferences. */
-enum class ThemeMode(val title: String) { System("Follow system"), Light("Light"), Dark("Dark") }
+enum class ThemeMode(val title: String) { System("Follow System"), Light("Light"), Dark("Dark") }
 
 object AppTheme {
     private const val PREFS = "appearance"
@@ -113,4 +118,16 @@ fun StudioTheme(content: @Composable () -> Unit) {
         // take the theme's colour instead of Compose's default black.
         Surface(Modifier, color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground, content = content)
     }
+}
+
+/** Material's slider in the size of the grading controls: a 10 dp track and a slim [handle]. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StudioSlider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0, onValueChangeFinished: (() -> Unit)? = null, handle: Dp = 36.dp) {
+    val touches = remember { MutableInteractionSource() }
+    val colors = SliderDefaults.colors(inactiveTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = .5f))
+    Slider(value, onValueChange, modifier, enabled, onValueChangeFinished, colors, touches, steps,
+        thumb = { SliderDefaults.Thumb(touches, colors = colors, enabled = enabled, thumbSize = DpSize(4.dp, handle)) },
+        track = { SliderDefaults.Track(it, Modifier.height(10.dp), enabled, colors, drawStopIndicator = null) }, valueRange = valueRange)
 }

@@ -38,14 +38,14 @@ fun ExportsScreen() {
     }
     Scaffold(topBar = {
         TopAppBar(windowInsets = WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal), title = { Text("Exports") }, actions = {
-            if (finished.isNotEmpty()) TextButton(onClick = { ExportQueue.clearFinished(context) }) { Text("Clear finished") }
+            if (finished.isNotEmpty()) TextButton(onClick = { ExportQueue.clearFinished(context) }) { Text("Clear Finished") }
         })
     }) { pad ->
         if (ExportQueue.jobs.isEmpty()) Column(Modifier.padding(pad).fillMaxSize(), verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(Icons.Default.Movie, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
-            Text("No exports yet", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
-            Text("Export a take or a project; it keeps running when you leave the app.", fontSize = 12.sp,
+            Text("No Exports Yet", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
+            Text("Export a capture or a project; it keeps running when you leave the app.", fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
         } else LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -63,7 +63,7 @@ fun ExportsScreen() {
                         val compact = job.settings.output == ExportOutput.CRAW_COMPACT
                         val outputUri=Uri.parse(job.compact?.uri ?: job.destination)
                         if(compact) runCatching {context.startActivity(Intent(context,com.matthew.crs.MainActivity::class.java).setData(outputUri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))}
-                            .onFailure {message="Cannot open Compact take"}
+                            .onFailure {message="Cannot open Compact capture"}
                         else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(job.destination),
                             if (dng) android.provider.DocumentsContract.Document.MIME_TYPE_DIR else "video/mp4")
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
@@ -71,7 +71,7 @@ fun ExportsScreen() {
                     },
                     onShare = {
                         runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(if(job.settings.output==ExportOutput.CRAW_COMPACT) "application/octet-stream" else "video/mp4")
-                            .putExtra(Intent.EXTRA_STREAM, Uri.parse(job.compact?.uri ?: job.destination)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share export")) }
+                            .putExtra(Intent.EXTRA_STREAM, Uri.parse(job.compact?.uri ?: job.destination)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share Export")) }
                     },
                     onRemove = { ExportQueue.remove(context, job.id) })
             }
@@ -118,16 +118,19 @@ private fun JobCard(job: ExportJob, onCancel: (() -> Unit)? = null, onRetry: (()
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (onCancel != null) Action("Cancel", Icons.Default.Close, onCancel)
                 if (job.status == "Completed") {
-                    if (onOpen != null) Action(if (dng) "Open folder" else if(compact) "Open take" else "Play", if (dng) Icons.Default.FolderOpen else Icons.Default.PlayArrow, onOpen)
+                    if (onOpen != null) Action(if (dng) "Open Folder" else if(compact) "Open Capture" else "Play", if (dng) Icons.Default.FolderOpen else Icons.Default.PlayArrow, onOpen)
                     if (onShare != null && !dng) Action("Share", Icons.Default.Share, onShare)
                 }
                 if (job.status in listOf("Failed", "Interrupted", "Cancelled") && onRetry != null) Action("Retry", Icons.Default.Refresh, onRetry)
                 Spacer(Modifier.weight(1f))
-                if (onRemove != null) IconButton(onClick = onRemove) { Icon(Icons.Default.DeleteOutline, "Remove from list", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (onRemove != null) IconButton(onClick = onRemove) { Icon(Icons.Default.DeleteOutline, "Remove from List", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
     }
 }
+
+/** Saved jobs keep the spelling "Cancelled"; only the shown word changed. */
+internal fun statusLabel(status: String) = if (status == "Cancelled") "Canceled" else status
 
 @Composable
 private fun StatusChip(status: String) {
@@ -138,7 +141,7 @@ private fun StatusChip(status: String) {
         else -> MaterialTheme.colorScheme.onSurfaceVariant to MaterialTheme.colorScheme.surfaceVariant
     }
     Surface(shape = MaterialTheme.shapes.small, color = bg) {
-        Text(status.uppercase(), color = fg, fontSize = 9.sp, letterSpacing = 0.5.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+        Text(statusLabel(status).uppercase(), color = fg, fontSize = 9.sp, letterSpacing = 0.5.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
     }
 }
 

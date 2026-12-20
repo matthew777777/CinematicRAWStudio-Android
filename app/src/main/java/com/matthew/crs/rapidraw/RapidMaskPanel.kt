@@ -43,15 +43,15 @@ private val MaskMode.icon get() = when (this) { MaskMode.Add -> Icons.Default.Ad
     }
     val (mask, part) = tools.select(grade) ?: run {
         // A mask without a shape (written by another app) can only be removed here.
-        TextButton({ change(RapidMasks.remove(grade, masks.last().optString("id"))) }) { Text("Remove empty mask") }
+        TextButton({ change(RapidMasks.remove(grade, masks.last().optString("id"))) }) { Text("Remove Empty Mask") }
         return
     }
     val id = mask.optString("id")
     var rename by remember { mutableStateOf<String?>(null) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Masks", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-        FilterChip(tools.tint, { tools.tint = !tools.tint }, label = { Text("Show in red") })
-        ShapeMenu(masks.size < RapidMasks.MAX, ::add) { open -> FilledTonalIconButton(open, Modifier.padding(start = 8.dp), enabled = masks.size < RapidMasks.MAX) { Icon(Icons.Default.Add, "Add mask") } }
+        FilterChip(tools.tint, { tools.tint = !tools.tint }, label = { Text("Show in Red") })
+        ShapeMenu(masks.size < RapidMasks.MAX, ::add) { open -> FilledTonalIconButton(open, Modifier.padding(start = 8.dp), enabled = masks.size < RapidMasks.MAX) { Icon(Icons.Default.Add, "Add Mask") } }
     }
     masks.asReversed().forEach { item ->
         val itemId = item.optString("id"); val on = itemId == id; val visible = item.optBoolean("visible", true)
@@ -62,11 +62,11 @@ private val MaskMode.icon get() = when (this) { MaskMode.Add -> Icons.Default.Ad
                 Text(item.optString("name", "Mask"), Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = if (visible) LocalContentColor.current else MaterialTheme.colorScheme.onSurfaceVariant)
                 IconButton({ change(RapidMasks.update(grade, itemId) { put("visible", !visible) }) }) {
-                    Icon(if (visible) Icons.Default.Visibility else Icons.Default.VisibilityOff, if (visible) "Turn mask off" else "Turn mask on", Modifier.size(20.dp))
+                    Icon(if (visible) Icons.Default.Visibility else Icons.Default.VisibilityOff, if (visible) "Turn Mask Off" else "Turn Mask on", Modifier.size(20.dp))
                 }
                 var menu by remember { mutableStateOf(false) }
                 Box {
-                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Mask options", Modifier.size(20.dp)) }
+                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Mask Options", Modifier.size(20.dp)) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text("Rename") }, { menu = false; tools.maskId = itemId; rename = item.optString("name") })
                         DropdownMenuItem({ Text("Duplicate") }, { menu = false; RapidMasks.duplicate(grade, itemId).let { tools.maskId = it.second; tools.componentId = null; change(it.first) } }, enabled = masks.size < RapidMasks.MAX)
@@ -98,16 +98,16 @@ private val MaskMode.icon get() = when (this) { MaskMode.Add -> Icons.Default.Ad
         ShapeSettings(part, width, height, tools) { write -> edit { getJSONObject("parameters").write() } }
         if (parts.indexOfFirst { it.optString("id") == partId } > 0)
             Choices(MaskMode.entries, MaskMode.entries.firstOrNull { it.key == part.optString("mode") } ?: MaskMode.Add, { it.title }) { mode -> edit { put("mode", mode.key) } }
-        SwitchRow("Invert shape", part.optBoolean("invert")) { edit { put("invert", it) } }
-        GradeSlider("partOpacity", part.optDouble("opacity", 100.0), percent, default = 100.0, label = "Shape strength") { edit { put("opacity", it) } }
+        SwitchRow("Invert Shape", part.optBoolean("invert")) { edit { put("invert", it) } }
+        GradeSlider("partOpacity", part.optDouble("opacity", 100.0), percent, default = 100.0, label = "Shape Strength") { edit { put("opacity", it) } }
         if (parts.size > 1) {
-            SwitchRow("Invert whole mask", mask.optBoolean("invert")) { on -> change(RapidMasks.update(grade, id) { put("invert", on) }) }
-            TextButton({ tools.componentId = null; change(RapidMasks.removeComponent(grade, id, partId)) }) { Text("Remove this shape") }
+            SwitchRow("Invert Whole Mask", mask.optBoolean("invert")) { on -> change(RapidMasks.update(grade, id) { put("invert", on) }) }
+            TextButton({ tools.componentId = null; change(RapidMasks.removeComponent(grade, id, partId)) }) { Text("Remove This Shape") }
         }
     }
 
-    Text("Grade inside ${mask.optString("name")}", style = MaterialTheme.typography.titleSmall)
-    GradeSlider("maskOpacity", mask.optDouble("opacity", 100.0), percent, default = 100.0, label = "Mask strength") { change(RapidMasks.update(grade, id) { put("opacity", it) }) }
+    Text("Grade Inside ${mask.optString("name")}", style = MaterialTheme.typography.titleSmall)
+    GradeSlider("maskOpacity", mask.optDouble("opacity", 100.0), percent, default = 100.0, label = "Mask Strength") { change(RapidMasks.update(grade, id) { put("opacity", it) }) }
     var section by rememberSaveable { mutableStateOf(RapidSection.Basic) }
     Choices(listOf(RapidSection.Basic, RapidSection.Curves, RapidSection.Color, RapidSection.Details, RapidSection.Effects), section, { it.title }) { section = it }
     val local = remember(grade, id) { RapidDefaults.schema.local(mask.optJSONObject("adjustments") ?: JSONObject()) }
@@ -117,7 +117,7 @@ private val MaskMode.icon get() = when (this) { MaskMode.Add -> Icons.Default.Ad
     }
     rename?.let { current ->
         var name by remember { mutableStateOf(current) }
-        AlertDialog({ rename = null }, title = { Text("Mask name") }, text = { OutlinedTextField(name, { name = it }, singleLine = true) },
+        AlertDialog({ rename = null }, title = { Text("Mask Name") }, text = { OutlinedTextField(name, { name = it }, singleLine = true) },
             confirmButton = { TextButton({ change(RapidMasks.update(grade, id) { put("name", name.trim()) }); rename = null }, enabled = name.isNotBlank()) { Text("Save") } },
             dismissButton = { TextButton({ rename = null }) { Text("Cancel") } })
     }
@@ -141,27 +141,27 @@ private val MaskMode.icon get() = when (this) { MaskMode.Add -> Icons.Default.Ad
     when (shape) {
         MaskShape.Linear -> {
             GradeSlider("range", p.getDouble("range") / short * 100, ParameterRange(0.0, 100.0, 1.0), default = 15.0, label = "Softness") { edit { put("range", (it / 100 * short).coerceAtLeast(1.0)) } }
-            TextButton({ edit { val x = get("startX"); val y = get("startY"); put("startX", get("endX")).put("startY", get("endY")).put("endX", x).put("endY", y) } }) { Text("Swap sides") }
+            TextButton({ edit { val x = get("startX"); val y = get("startY"); put("startX", get("endX")).put("startY", get("endY")).put("endX", x).put("endY", y) } }) { Text("Swap Sides") }
         }
         MaskShape.Radial -> fraction("feather", "Softness", .5)
-        MaskShape.Rectangle -> { fraction("feather", "Softness", .15); fraction("roundness", "Round corners", 0.0) }
+        MaskShape.Rectangle -> { fraction("feather", "Softness", .15); fraction("roundness", "Round Corners", 0.0) }
         MaskShape.Pen -> {
             val points = p.getJSONArray("points"); val closed = p.optBoolean("closed")
             fraction("feather", "Softness", .05)
-            SwitchRow("Smooth outline", p.optBoolean("smooth")) { on -> edit { put("smooth", on); RapidMasks.smooth(getJSONArray("points"), on) } }
+            SwitchRow("Smooth Outline", p.optBoolean("smooth")) { on -> edit { put("smooth", on); RapidMasks.smooth(getJSONArray("points"), on) } }
             Row {
-                if (!closed) TextButton({ edit { put("closed", true) } }, enabled = points.length() > 2) { Text("Close shape") }
-                else TextButton({ edit { put("closed", false) } }) { Text("Add points") }
-                TextButton({ edit { getJSONArray("points").let { it.remove(it.length() - 1) }; if (getJSONArray("points").length() < 3) put("closed", false) } }, enabled = points.length() > 0) { Text("Remove last point") }
+                if (!closed) TextButton({ edit { put("closed", true) } }, enabled = points.length() > 2) { Text("Close Shape") }
+                else TextButton({ edit { put("closed", false) } }) { Text("Add Points") }
+                TextButton({ edit { getJSONArray("points").let { it.remove(it.length() - 1) }; if (getJSONArray("points").length() < 3) put("closed", false) } }, enabled = points.length() > 0) { Text("Remove Last Point") }
             }
         }
         MaskShape.Brush -> {
             val lines = p.optJSONArray("lines") ?: JSONArray()
             Choices(listOf(false, true), tools.erase, { if (it) "Erase" else "Paint" }) { tools.erase = it }
-            GradeSlider("brushSize", tools.brushSize * 100.0, ParameterRange(1.0, 60.0, 1.0), default = 12.0, label = "Brush size") { tools.brushSize = (it / 100).toFloat() }
-            GradeSlider("brushFeather", tools.brushFeather * 100.0, percent, default = 50.0, label = "Brush softness") { tools.brushFeather = (it / 100).toFloat() }
+            GradeSlider("brushSize", tools.brushSize * 100.0, ParameterRange(1.0, 60.0, 1.0), default = 12.0, label = "Brush Size") { tools.brushSize = (it / 100).toFloat() }
+            GradeSlider("brushFeather", tools.brushFeather * 100.0, percent, default = 50.0, label = "Brush Softness") { tools.brushFeather = (it / 100).toFloat() }
             Row {
-                TextButton({ edit { getJSONArray("lines").let { it.remove(it.length() - 1) } } }, enabled = lines.length() > 0) { Text("Remove last stroke") }
+                TextButton({ edit { getJSONArray("lines").let { it.remove(it.length() - 1) } } }, enabled = lines.length() > 0) { Text("Remove Last Stroke") }
                 TextButton({ edit { put("lines", JSONArray()) } }, enabled = lines.length() > 0) { Text("Clear") }
             }
         }

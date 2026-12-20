@@ -21,10 +21,10 @@ object ProjectMedia {
     fun audioFile(context: Context, asset: SourceAsset) = File(context.filesDir, "project-audio/${asset.id}.wav")
     fun importRaw(context: Context, uri: Uri): SourceAsset {
         val name = name(context, uri)
-        require(name.endsWith(".craw", true)) { "Choose a .craw take" }
+        require(name.endsWith(".craw", true)) { "Choose a .craw capture" }
         return CrawClip.open(context, uri)?.use { clip ->
             val i = clip.info
-            require(i.frames > 0) { "This take has no readable frames" }
+            require(i.frames > 0) { "This capture has no readable frames" }
             // Still bursts record no frame rate (fps 0); the timeline only
             // needs a positive rate, so fall back to 30 like CompactConverter.
             val fps = if (i.fps > 0) i.fps else 30.0

@@ -57,7 +57,7 @@ private fun RapidRawGrade.withLut(lut: RapidResourceStore.Lut?) =
     val shown = if (path == null || luts.any { it.path == path }) luts else listOf(RapidResourceStore.Lut(path, grade.value("lutName").toString().substringBeforeLast('.'))) + luts
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (shown.isEmpty()) "No LUTs yet" else "LUTs", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text(if (shown.isEmpty()) "No LUTs Yet" else "LUTs", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         FilledTonalButton({ pick.launch(arrayOf("*/*")) }, enabled = !busy) { Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Text(if (busy) "Adding…" else "Add LUTs", Modifier.padding(start = 8.dp)) }
     }
     if (shown.isEmpty()) Text("Add .cube, .3dl or Hald image files. Each one is then shown on the current frame.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -81,12 +81,12 @@ private fun RapidRawGrade.withLut(lut: RapidResourceStore.Lut?) =
         }
     }
     if (path == null) return
-    GroupCard("LUT settings", grade.active("lut"), true, { change(grade.withActive("lut", it)) },
+    GroupCard("LUT Settings", grade.active("lut"), true, { change(grade.withActive("lut", it)) },
         { change(grade.withValue("lutIntensity", 100).withValue("lutIsSceneReferred", false).withLutInput(LutInput.VLog)) }) {
         GradeSlider("lutIntensity", grade.number("lutIntensity"), percent, default = 100.0) { change(grade.withValue("lutIntensity", it)) }
         val scene = grade.value("lutIsSceneReferred") == true
-        Text("This LUT expects", style = MaterialTheme.typography.bodyMedium)
-        Choices(listOf<LutInput?>(null) + LutInput.entries, if (scene) grade.lutInput else null, { it?.title ?: "Normal picture" }) {
+        Text("This LUT Expects", style = MaterialTheme.typography.bodyMedium)
+        Choices(listOf<LutInput?>(null) + LutInput.entries, if (scene) grade.lutInput else null, { it?.title ?: "Normal Picture" }) {
             change(if (it == null) grade.withValue("lutIsSceneReferred", false) else grade.withValue("lutIsSceneReferred", true).withLutInput(it))
         }
         Text(if (scene) "The LUT gets the log signal and replaces the look transform." else "The LUT is applied to the finished picture. For a LUT made for log footage, choose its log format.",
@@ -102,7 +102,7 @@ private fun RapidRawGrade.withLut(lut: RapidResourceStore.Lut?) =
         Box(Modifier.fillMaxWidth().height(68.dp).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
             if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else Icon(Icons.Default.FilterVintage, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text("Remove from list") }, { menu = false; remove?.invoke() }) }
+            DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text("Remove from List") }, { menu = false; remove?.invoke() }) }
         }
         Text(name, Modifier.padding(horizontal = 8.dp, vertical = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.crs.project
 
+import com.matthew.crs.StudioSlider
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -67,7 +68,7 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
         containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Export video", style = MaterialTheme.typography.titleLarge)
+            Text("Export Video", style = MaterialTheme.typography.titleLarge)
             val p = project
             if (queued) {
                 Text("Added to Exports. It keeps running when you leave the app; progress is in the notification and on the Exports tab.",
@@ -99,7 +100,7 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                 }
                 TextButton(onClick = { custom = !custom }) {
                     Icon(if (custom) Icons.Default.ExpandLess else Icons.Default.Tune, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-                    Text(if (custom) "Hide custom settings" else "Custom settings")
+                    Text(if (custom) "Hide Custom Settings" else "Custom Settings")
                 }
                 if (custom || chosen == null) {
                     Text("Codec", style = MaterialTheme.typography.labelLarge)
@@ -110,15 +111,15 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                     }
                     Text("Resolution", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0 to "Project / source", 2160 to "2160p", 1080 to "1080p", 720 to "720p", 540 to "540p").forEach { (h, label) ->
+                        listOf(0 to "Project / Source", 2160 to "2160p", 1080 to "1080p", 720 to "720p", 540 to "540p").forEach { (h, label) ->
                             FilterChip(selected = settings.height == h, onClick = { settings = settings.copy(height = h) }, label = { Text(label) })
                         }
                     }
                     Text("Bitrate · ${settings.bitrateMbps} Mbps", style = MaterialTheme.typography.labelLarge)
-                    Slider(value = settings.bitrateMbps.toFloat(), onValueChange = { settings = settings.copy(bitrateMbps = it.toInt().coerceIn(2, 150)) }, valueRange = 2f..150f)
+                    StudioSlider(value = settings.bitrateMbps.toFloat(), onValueChange = { settings = settings.copy(bitrateMbps = it.toInt().coerceIn(2, 150)) }, valueRange = 2f..150f)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Include mixed audio", Modifier.weight(1f)); Switch(settings.audio, { settings = settings.copy(audio = it) })
+                    Text("Include Mixed Audio", Modifier.weight(1f)); Switch(settings.audio, { settings = settings.copy(audio = it) })
                 }
                 val result = remember(p, settings) { runCatching { settings.output(p) } }
                 val out = result.getOrNull()
@@ -141,7 +142,7 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                 Button(onClick = { destination.launch(p.name.replace(Regex("[^a-zA-Z0-9 _-]"), "_") + ".mp4") },
                     enabled = encoder != null && p.clips.isNotEmpty() && !submitting,
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(52.dp)) {
-                    Icon(Icons.Default.FileUpload, null); Spacer(Modifier.width(8.dp)); Text("Choose destination & export")
+                    Icon(Icons.Default.FileUpload, null); Spacer(Modifier.width(8.dp)); Text("Choose Destination & Export")
                 }
                 if (encoder != null) Text("Encoder · $encoder", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -154,11 +155,11 @@ private fun sizeText(mb: Double) = if (mb >= 1000) "%.1f GB".format(mb / 1000) e
 
 /** Export presets: common deliveries, all from the same RapidRAW-graded frames. */
 enum class ExportPreset(val title: String, val note: String, val settings: ExportSettings) {
-    Uhd10("UHD 10-bit HEVC", "2160p · HEVC Main10 · 100 Mbps · grading master", ExportSettings(ExportVideoCodec.HEVC10, 2160, 100)),
-    Source10("Source 10-bit master", "Full source size (fitted to the encoder) · HEVC Main10 · 150 Mbps", ExportSettings(ExportVideoCodec.HEVC10, 0, 150)),
-    Share1080("1080p H.264 for sharing", "Plays everywhere · 16 Mbps", ExportSettings(ExportVideoCodec.AVC, 1080, 16)),
-    Small1080("1080p HEVC small", "Half the size of H.264 · 10 Mbps", ExportSettings(ExportVideoCodec.HEVC, 1080, 10)),
-    Preview720("720p preview", "Quick review copy · H.264 · 6 Mbps", ExportSettings(ExportVideoCodec.AVC, 720, 6)),
+    Uhd10("UHD 10-Bit HEVC", "2160p · HEVC Main10 · 100 Mbps · grading master", ExportSettings(ExportVideoCodec.HEVC10, 2160, 100)),
+    Source10("Source 10-Bit Master", "Full source size (fitted to the encoder) · HEVC Main10 · 150 Mbps", ExportSettings(ExportVideoCodec.HEVC10, 0, 150)),
+    Share1080("1080p H.264 for Sharing", "Plays everywhere · 16 Mbps", ExportSettings(ExportVideoCodec.AVC, 1080, 16)),
+    Small1080("1080p HEVC Small", "Half the size of H.264 · 10 Mbps", ExportSettings(ExportVideoCodec.HEVC, 1080, 10)),
+    Preview720("720p Preview", "Quick review copy · H.264 · 6 Mbps", ExportSettings(ExportVideoCodec.AVC, 720, 6)),
 }
 
 /**

@@ -37,21 +37,21 @@ import kotlinx.coroutines.*
     val folder=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {if(it!=null)enqueue(it)}
     AlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("Convert to CRAW Dense")},text={
         Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
-            Text("${uris.size} selected takes")
+            Text("${uris.size} selected captures")
             Text("Makes a smaller lossless copy next to each original. All frames, metadata, audio and motion data are kept.",Modifier.padding(top=12.dp))
             Text("Original files stay until the new files pass full verification. Then you can choose whether to remove the originals.",Modifier.padding(top=12.dp))
             Text("This can take a while. Frames that would not get smaller, including Live VL, are copied unchanged.",Modifier.padding(top=12.dp),style=MaterialTheme.typography.bodySmall)
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=12.dp))
             jobs.mapNotNull {id->ExportQueue.jobs.firstOrNull {it.id==id}}.forEach {job ->
-                Text("${job.project.name} · ${job.status}",Modifier.padding(top=12.dp))
+                Text("${job.project.name} · ${statusLabel(job.status)}",Modifier.padding(top=12.dp))
                 if(job.status=="Exporting")LinearProgressIndicator(progress={job.progress},modifier=Modifier.fillMaxWidth())
                 Text(job.message,style=MaterialTheme.typography.bodySmall)
-                if(job.status in listOf("Queued","Exporting"))TextButton(onClick={ExportQueue.cancel(context,job.id)}) {Text("Cancel conversion")}
+                if(job.status in listOf("Queued","Exporting"))TextButton(onClick={ExportQueue.cancel(context,job.id)}) {Text("Cancel Conversion")}
             }
             error?.let {Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(top=12.dp))
-                TextButton(enabled=!busy,onClick={folder.launch(null)}) {Text("Grant source-folder access")}}
+                TextButton(enabled=!busy,onClick={folder.launch(null)}) {Text("Grant Source-Folder Access")}}
         }
-    },confirmButton={if(jobs.isEmpty())TextButton(enabled=!busy,onClick={enqueue(null)}) {Text("Convert beside originals")} else TextButton(onClick=onDismiss) {Text("Done")}},
+    },confirmButton={if(jobs.isEmpty())TextButton(enabled=!busy,onClick={enqueue(null)}) {Text("Convert Beside Originals")} else TextButton(onClick=onDismiss) {Text("Done")}},
         dismissButton={if(jobs.isEmpty())TextButton(enabled=!busy,onClick=onDismiss) {Text("Cancel")}})
 }
 
@@ -70,7 +70,7 @@ import kotlinx.coroutines.*
             val exists=withContext(Dispatchers.IO) {runCatching {CrawSiblingFiles.find(context,Uri.parse(source.uri),Uri.parse(pending.destination)).contains(Uri.parse(source.uri))}.getOrDefault(true)}
             if(!exists)ExportQueue.update(context,pending.id) {it.copy(sourceDecision="Original already absent")}
         }
-        AlertDialog(onDismissRequest={if(!busy)keep()},title={Text("Remove original $codec take?")},text={
+        AlertDialog(onDismissRequest={if(!busy)keep()},title={Text("Remove Original $codec Capture?")},text={
             Column {
                 Text("${result.name} has passed every-frame RAW and container verification.")
                 Text("Original: ${source.name}\n${"%.1f".format(result.sourceBytes/1e6)} MB → ${"%.1f".format(result.outputBytes/1e6)} MB",Modifier.padding(top=12.dp))
@@ -89,6 +89,6 @@ import kotlinx.coroutines.*
                 catch(failure: Exception) {error=failure.message ?: "Could not remove original"}
                 finally {busy=false;committing=false}
             }
-        }) {Text("Delete original $codec")}},dismissButton={TextButton(enabled=!committing,onClick=::keep) {Text(if(busy) "Cancel and keep original" else "Keep original")}})
+        }) {Text("Delete Original $codec")}},dismissButton={TextButton(enabled=!committing,onClick=::keep) {Text(if(busy) "Cancel and Keep Original" else "Keep Original")}})
     }
 }

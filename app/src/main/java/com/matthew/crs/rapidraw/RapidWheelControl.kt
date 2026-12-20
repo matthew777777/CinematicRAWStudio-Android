@@ -21,7 +21,7 @@ import kotlin.math.*
     val latest by rememberUpdatedState(value)
     val onChange by rememberUpdatedState(change)
     val gesture=LocalRapidEditGesture.current
-    Canvas(Modifier.size(160.dp).semantics { contentDescription="Colour wheel" }.pointerInput(Unit) {
+    Canvas(Modifier.size(160.dp).semantics { contentDescription="Color Wheel" }.pointerInput(Unit) {
         var lastTap=0L
         awaitEachGesture {
             val down=awaitFirstDown(); down.consume()

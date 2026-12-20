@@ -12,29 +12,29 @@ internal class CrawSiblingFiles(private val context: Context,val parent: Uri) {
         val uri=Docs.buildChildDocumentsUriUsingTree(parent,Docs.getDocumentId(parent))
         return context.contentResolver.query(uri,arrayOf(Docs.Document.COLUMN_DOCUMENT_ID,Docs.Document.COLUMN_DISPLAY_NAME),null,null,null)?.use {c ->
             buildList {while(c.moveToNext())add(Docs.buildDocumentUriUsingTree(parent,c.getString(0)) to c.getString(1))}
-        } ?: error("Cannot read the original take's directory")
+        } ?: error("Cannot read the original capture's directory")
     }
     fun contains(source: Uri): Boolean=children().any {(uri,_) -> sameDocument(uri,source)}
-    fun readableUri(source: Uri): Uri=children().firstOrNull {sameDocument(it.first,source)}?.first ?: error("Original take is not in this directory")
+    fun readableUri(source: Uri): Uri=children().firstOrNull {sameDocument(it.first,source)}?.first ?: error("Original capture is not in this directory")
     fun createPartial(source: Uri,jobId: String): Uri {
-        require(contains(source)) {"Selected folder does not contain the original take"}
+        require(contains(source)) {"Selected folder does not contain the original capture"}
         require(jobId.matches(Regex("[a-zA-Z0-9-]{1,80}")))
         val name=".compact-$jobId.partial"
         require(children().none {it.second==name}) {"A partial conversion already exists; remove or retry that job"}
         return if(parent.scheme=="file") {
-            val f=File(requireNotNull(parent.path),name);check(f.createNewFile()) {"Cannot create the converted take"};Uri.fromFile(f)
-        } else Docs.createDocument(context.contentResolver,parent,"application/octet-stream",name) ?: error("Cannot create a file next to the original take")
+            val f=File(requireNotNull(parent.path),name);check(f.createNewFile()) {"Cannot create the converted capture"};Uri.fromFile(f)
+        } else Docs.createDocument(context.contentResolver,parent,"application/octet-stream",name) ?: error("Cannot create a file next to the original capture")
     }
     fun publish(partial: Uri,source: Uri,sourceName: String): Pair<Uri,String> {
         require(!sameDocument(partial,source))
-        val base=sourceName.substringBeforeLast('.').ifBlank {"Take"}
+        val base=sourceName.substringBeforeLast('.').ifBlank {"Capture"}
         val existing=children().map {it.second.lowercase()}.toSet();var number=1
         var name="$base.dense.craw"
         while(name.lowercase() in existing) {number++;name="$base.dense-$number.craw"}
         val result=if(partial.scheme=="file") {
-            val target=File(requireNotNull(parent.path),name);check(!target.exists() && File(requireNotNull(partial.path)).renameTo(target)) {"Cannot name the converted take"};Uri.fromFile(target)
+            val target=File(requireNotNull(parent.path),name);check(!target.exists() && File(requireNotNull(partial.path)).renameTo(target)) {"Cannot name the converted capture"};Uri.fromFile(target)
         } else Docs.renameDocument(context.contentResolver,partial,name) ?: error("This provider cannot finish the converted file; original is unchanged")
-        check(!sameDocument(result,source)) {"Converted take must be separate from the original"}
+        check(!sameDocument(result,source)) {"Converted capture must be separate from the original"}
         val actual=ProjectMedia.name(context,result)
         check(actual.endsWith(".craw",true)) {"Provider returned an invalid filename"}
         return result to actual
@@ -60,7 +60,7 @@ internal class CrawSiblingFiles(private val context: Context,val parent: Uri) {
                     if(runCatching {directory.contains(source)}.getOrDefault(false))return directory
                 }
             }
-            error("Grant access to the original take's containing folder, or open the take from that folder in Library")
+            error("Grant access to the original capture's containing folder, or open the capture from that folder in Library")
         }
         fun delete(context: Context,uri: Uri): Boolean=if(uri.scheme=="file") File(requireNotNull(uri.path)).delete() else Docs.deleteDocument(context.contentResolver,uri)
         fun exists(context: Context,uri: Uri): Boolean=if(uri.scheme=="file")File(requireNotNull(uri.path)).exists() else runCatching {

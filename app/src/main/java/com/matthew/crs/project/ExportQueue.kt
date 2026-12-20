@@ -67,7 +67,7 @@ object ExportQueue {
         if (job.status == "Exporting") activeTask?.cancel()
         else {
             deletePartialOutput(context, job)
-            update(context, id) { it.copy(status = "Cancelled", message = "Cancelled before export") }
+            update(context, id) { it.copy(status = "Cancelled", message = "Canceled before export") }
         }
     }
     /** Requeues [id]; [destination] replaces an output file that was removed. */
@@ -170,7 +170,7 @@ class ExportService : Service() {
                 catch (cancelled: CancellationException) {
                     if (!scope.isActive) throw cancelled
                     ExportQueue.deletePartialOutput(this@ExportService, job)
-                    ExportQueue.update(this@ExportService, job.id) { it.copy(status = "Cancelled", message = "Export cancelled") }
+                    ExportQueue.update(this@ExportService, job.id) { it.copy(status = "Cancelled", message = "Export canceled") }
                 } catch (failure: Exception) {
                     ExportQueue.deletePartialOutput(this@ExportService, job)
                     ExportQueue.update(this@ExportService, job.id) { it.copy(status = "Failed", message = failure.message ?: "Export failed") }

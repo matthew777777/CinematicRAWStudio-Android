@@ -24,7 +24,7 @@ import org.json.JSONObject
 
 object OriginalDngExporter {
     suspend fun export(context: Context, project: SequenceProject, destination: Uri, progress: (Float, String) -> Unit) {
-        require(project.assets.size == 1 && project.assets.single().kind == AssetKind.CRAW) { "Original CinemaDNG conversion accepts one source take per job" }
+        require(project.assets.size == 1 && project.assets.single().kind == AssetKind.CRAW) { "Original CinemaDNG conversion accepts one source capture per job" }
         val source = project.assets.single()
         val tree = DocumentFile.fromTreeUri(context, destination) ?: error("Choose a writable destination folder")
         require(tree.canWrite()) { "Destination folder is no longer writable" }
@@ -86,21 +86,21 @@ fun CinemaDngPanel(uris: List<Uri>, onDismiss: () -> Unit) {
     }
     AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("Original CinemaDNG") }, text = {
         Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-            Text("${uris.size} selected takes")
-            Text("Exports original source frames with their camera calibration and original WAV audio. Each take gets its own folder.", Modifier.padding(top = 12.dp), fontSize = 13.sp)
+            Text("${uris.size} selected captures")
+            Text("Exports original source frames with their camera calibration and original WAV audio. Each capture gets its own folder.", Modifier.padding(top = 12.dp), fontSize = 13.sp)
             Text("For grading later. Editor adjustments are not baked in; an edit receipt is included when available.", Modifier.padding(top = 12.dp), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 16.dp)); Text("Preparing source files…", fontSize = 12.sp) }
             if (queued) {
                 Text("Added to export jobs", color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 12.dp))
                 ExportQueue.jobs.filter { it.settings.output == ExportOutput.ORIGINAL_CINEMA_DNG }.takeLast(uris.size).forEach { job ->
-                    Text("${job.project.name} · ${job.status}", fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+                    Text("${job.project.name} · ${statusLabel(job.status)}", fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
                     if (job.status == "Exporting") LinearProgressIndicator(progress = { job.progress }, modifier = Modifier.fillMaxWidth())
-                    if (job.status in listOf("Queued", "Exporting")) TextButton(onClick = { ExportQueue.cancel(context, job.id) }) { Text("Cancel conversion") }
+                    if (job.status in listOf("Queued", "Exporting")) TextButton(onClick = { ExportQueue.cancel(context, job.id) }) { Text("Cancel Conversion") }
                     if (job.status == "Failed") Text(job.message, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
                 }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp)) }
         }
-    }, confirmButton = { if (!queued) TextButton(onClick = { folder.launch(null) }, enabled = !busy) { Text("Choose output folder") } else TextButton(onClick = onDismiss) { Text("Done") } },
+    }, confirmButton = { if (!queued) TextButton(onClick = { folder.launch(null) }, enabled = !busy) { Text("Choose Output Folder") } else TextButton(onClick = onDismiss) { Text("Done") } },
         dismissButton = { if (!queued) TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } })
 }

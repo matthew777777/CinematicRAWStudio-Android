@@ -3,7 +3,7 @@
 This guide explains the Android sequence editor and its export paths. It distinguishes a saved project (an editable arrangement of source clips and grades) from a rendered video and from an original-source CinemaDNG conversion. These outputs have different purposes and preserve different information.
 
 
-The existing single-take editor remains available. The library's Projects button
+The existing single-capture editor remains available. The library's Projects button
 opens saved sequences; CinemaDNG is a separate original-source conversion action.
 
 ## Project engine
@@ -22,7 +22,7 @@ this milestone does not perform automatic ripple edits or transitions.
 
 Projects autosave through a serial, conflated writer and Android AtomicFile.
 Navigation flushes the latest snapshot. Undo/redo keeps up to 80 prior edits.
-Takes imported from the library carry their existing saved grade into the project.
+Captures imported from the library carry their existing saved grade into the project.
 Sources are referenced by persisted document URIs; Relink source replaces a
 missing source while keeping the clip's edit decisions, provided its range fits.
 
@@ -31,7 +31,7 @@ missing source while keeping the clip's edit decisions, provided its range fits.
 `SequenceSchedule` resolves source frames and active audio spans. The monitor
 and exporter both use `ProjectFrameRenderer`; it runs DualGreen demosaic
 and RapidRAW grading, then fits the processed frame to the project/output canvas.
-The current single-take receipt is wrapped in this same model for video export.
+The current single-capture receipt is wrapped in this same model for video export.
 No grade is silently discarded when GPU processing is unavailable.
 
 Preview follows a single 48 kHz stereo AudioTrack clock. The same disk-backed
@@ -63,14 +63,14 @@ staged and written to the newly selected document only after encoding succeeds.
 
 Jobs persist complete project/grade/settings snapshots and output URIs. A
 foreground data-sync service processes them serially with progress, cancellation,
-retry, notification, and a bounded wake lock. A cancelled/failed job does not stop
+retry, notification, and a bounded wake lock. A canceled/failed job does not stop
 the next job. A process-interrupted job is labeled Interrupted and requires Retry.
-Library options → Export jobs opens the queue without opening footage.
+Library Options → Export jobs opens the queue without opening footage.
 
 ## Original CinemaDNG
 
-Library → CinemaDNG selects one or more original takes and an output folder.
-Each take becomes a separate job and uniquely named subfolder. Frames use the
+Library → CinemaDNG selects one or more original captures and an output folder.
+Each capture becomes a separate job and uniquely named subfolder. Frames use the
 existing CRAW `Clip::frameDng` writer, preserving recorded samples, calibration,
 white balance, shading opcodes, capture frame rate, and source timecode. Bayer
 sources stay CFA; recorded binned RGB sources retain their recorded RGB data.
@@ -80,7 +80,7 @@ conversion.** Video export is the separate path for rendering the edited look.
 
 ## Adjustment controls
 
-The sequence monitor includes the RGB histogram and luma waveform under **Video scopes**. The single-take editor and project inspector share [slider resets and numeric entry](editor-ui.md).
+The sequence monitor includes the RGB histogram and luma waveform under **Video Scopes**. The single-capture editor and project inspector share [slider resets and numeric entry](editor-ui.md).
 
 ## Validation
 

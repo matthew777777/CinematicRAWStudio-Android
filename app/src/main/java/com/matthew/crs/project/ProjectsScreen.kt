@@ -39,18 +39,18 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onBack: (() -> Unit)? = null) {
         }
     }
     Scaffold(topBar = { TopAppBar(windowInsets = WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal), title = { Text("Projects") }, navigationIcon = {
-        if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to library") }
+        if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to Library") }
     }, actions = { FilledTonalButton(onClick = { create = true }, modifier = Modifier.padding(end = 16.dp)) {
-        Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Text("New project")
+        Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Text("New Project")
     } }) }) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             val list = projects
             if (list == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
             else if (list.isEmpty()) Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Default.VideoLibrary, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
-                Text("Build a sequence", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp))
-                Text("Combine RAW takes, trim your cuts, and mix audio tracks.", fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-                Button(onClick = { create = true }, modifier = Modifier.padding(top = 20.dp)) { Text("New project") }
+                Text("Build a Sequence", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 16.dp))
+                Text("Combine RAW captures, trim your cuts, and mix audio tracks.", fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                Button(onClick = { create = true }, modifier = Modifier.padding(top = 20.dp)) { Text("New Project") }
             } else LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(list, key = { it.id }) { project ->
                     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
@@ -85,8 +85,8 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onBack: (() -> Unit)? = null) {
         }
     }
     renaming?.let { project ->
-        AlertDialog(onDismissRequest = { renaming = null }, title = { Text("Rename project") },
-            text = { OutlinedTextField(name, { name = it }, label = { Text("Project name") }, singleLine = true) },
+        AlertDialog(onDismissRequest = { renaming = null }, title = { Text("Rename Project") },
+            text = { OutlinedTextField(name, { name = it }, label = { Text("Project Name") }, singleLine = true) },
             confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
                 renaming = null
                 update { ProjectStore.save(context, project.copy(name = name.trim())) }
@@ -95,14 +95,14 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onBack: (() -> Unit)? = null) {
     }
     deleting?.let { project ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete “${project.name}”?") },
-            text = { Text("The project and its edits are removed. Your .craw takes and finished exports are not touched. This cannot be undone.") },
+            text = { Text("The project and its edits are removed. Your .craw captures and finished exports are not touched. This cannot be undone.") },
             confirmButton = { TextButton(onClick = { deleting = null; update { ProjectStore.delete(context, project.id) } }) {
                 Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } })
     }
-    if (create) AlertDialog(onDismissRequest = { create = false }, title = { Text("New project") }, text = {
+    if (create) AlertDialog(onDismissRequest = { create = false }, title = { Text("New Project") }, text = {
         Column {
-            OutlinedTextField(name, { name = it }, label = { Text("Project name") }, singleLine = true)
+            OutlinedTextField(name, { name = it }, label = { Text("Project Name") }, singleLine = true)
             Text("1280 × 720 · Rec.709", Modifier.padding(top = 12.dp), fontSize = 12.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(24, 25, 30, 60).forEach { value -> FilterChip(selected = fps == value, onClick = { fps = value }, label = { Text("$value fps") }) }

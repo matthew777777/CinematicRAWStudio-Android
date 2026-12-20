@@ -112,7 +112,7 @@ data class SequenceProject(
     /** Moving a trim edge preserves linked audio alignment and leaves the other edge fixed. */
     fun trim(id: String, sourceIn: Long, sourceOut: Long): SequenceProject {
         val selected = clip(id)
-        require(sourceIn >= 0 && sourceIn < asset(selected.assetId).durationUs) { "Source in is outside the take" }
+        require(sourceIn >= 0 && sourceIn < asset(selected.assetId).durationUs) { "Source in is outside the capture" }
         val left = rate.snap(sourceIn)
         val right = rate.snap(sourceOut).coerceAtMost(asset(selected.assetId).durationUs)
         require(right - left >= minOf(rate.time(1), asset(selected.assetId).durationUs) - 1 && right > left) { "A clip must contain at least one frame" }

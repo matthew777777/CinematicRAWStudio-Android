@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.crs.project
 
+import com.matthew.crs.StudioSlider
 import android.content.Context
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -83,11 +84,11 @@ fun SequenceTimeline(session: ProjectSession, modifier: Modifier = Modifier, com
             Text("TIMELINE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Icon(Icons.Default.ZoomOut, null, Modifier.padding(start = 10.dp).size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             // Logarithmic zoom 0.5x..16x; pinching the tracks does the same.
-            Slider(value = ln(zoom), onValueChange = { zoom = exp(it) }, valueRange = ln(0.5f)..ln(16f),
-                modifier = Modifier.weight(1f).padding(horizontal = 4.dp).semantics { contentDescription = "Timeline zoom" })
+            StudioSlider(value = ln(zoom), onValueChange = { zoom = exp(it) }, valueRange = ln(0.5f)..ln(16f),
+                modifier = Modifier.weight(1f).padding(horizontal = 4.dp).semantics { contentDescription = "Timeline Zoom" }, handle = 24.dp)
             Icon(Icons.Default.ZoomIn, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             IconButton(onClick = { session.edit { it.copy(tracks = it.tracks + SequenceTrack(name = "A${it.tracks.count { t -> t.kind == TrackKind.AUDIO } + 1} · Audio", kind = TrackKind.AUDIO)) } },
-                enabled = !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.PlaylistAdd, "Add audio track", Modifier.size(18.dp)) }
+                enabled = !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.PlaylistAdd, "Add Audio Track", Modifier.size(18.dp)) }
         }
         if (selected != null) ClipActionBar(session, selected, onGrade)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()
@@ -283,8 +284,8 @@ private fun ClipActionBar(session: ProjectSession, clip: SequenceClip, onGrade: 
         if (p.track(clip.trackId).kind == TrackKind.VIDEO && !p.asset(clip.assetId).rgb) Act(Icons.Default.Tune, "Grade", true, onGrade)
         Act(Icons.Default.ContentCut, "Split", enabled && inside) { act { it.split(clip.id, playhead) } }
         // Trim the start or end of the clip to the playhead (linked audio follows).
-        Act(Icons.Default.FirstPage, "Trim start", enabled && inside) { act { it.trim(clip.id, clip.inUs + (playhead - clip.startUs), clip.inUs + clip.durationUs) } }
-        Act(Icons.Default.LastPage, "Trim end", enabled && inside) { act { it.trim(clip.id, clip.inUs, clip.inUs + (playhead - clip.startUs)) } }
+        Act(Icons.Default.FirstPage, "Trim Start", enabled && inside) { act { it.trim(clip.id, clip.inUs + (playhead - clip.startUs), clip.inUs + clip.durationUs) } }
+        Act(Icons.Default.LastPage, "Trim End", enabled && inside) { act { it.trim(clip.id, clip.inUs, clip.inUs + (playhead - clip.startUs)) } }
         Act(Icons.Default.ContentCopy, "Duplicate", enabled) {
             // The copy (and its linked audio) goes after the last clip of the clip's track.
             act { project ->

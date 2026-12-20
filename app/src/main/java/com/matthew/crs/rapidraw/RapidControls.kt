@@ -45,19 +45,19 @@ private val groups = mapOf(
     RapidSection.Basic to listOf(
         Group("Light", "basic", true, "exposure", "brightness", "contrast", "highlights", "shadows", "whites", "blacks")),
     RapidSection.Color to listOf(
-        Group("White balance", "whiteBalance", true, "whiteBalance", "temperature", "tint"),
+        Group("White Balance", "whiteBalance", true, "whiteBalance", "temperature", "tint"),
         Group("Saturation", "colorPresence", true, "vibrance", "saturation"),
-        Group("Hue shift", "hue", true, "hue"),
-        Group("Colour mixer", "colorMixer", true, "hsl"),
-        Group("Colour wheels", "colorGrading", true, "colorGrading"),
+        Group("Hue Shift", "hue", true, "hue"),
+        Group("Color Mixer", "colorMixer", true, "hsl"),
+        Group("Color Wheels", "colorGrading", true, "colorGrading"),
         Group("Calibration", "colorCalibration", false, "colorCalibration"),
         Group("Black & white", null, false, "monochromeEnabled", "monochromeFilm", "monochromeFilterHue", "monochromeFilterStrength", "monochromeMix", "monochromeToning")),
     RapidSection.Details to listOf(
         Group("Presence", "presence", true, "clarity", "dehaze", "structure"),
-        Group("Centre focus", "presence", false, "centré", "centréX", "centréY"),
+        Group("Center Focus", "presence", false, "centré", "centréX", "centréY"),
         Group("Sharpening", "sharpening", true, "sharpness", "sharpnessThreshold"),
-        Group("Noise reduction", "noiseReduction", true, "lumaNoiseReduction", "colorNoiseReduction"),
-        Group("Colour fringes", "chromaticAberration", false, "chromaticAberrationRedCyan", "chromaticAberrationBlueYellow")),
+        Group("Noise Reduction", "noiseReduction", true, "lumaNoiseReduction", "colorNoiseReduction"),
+        Group("Color Fringes", "chromaticAberration", false, "chromaticAberrationRedCyan", "chromaticAberrationBlueYellow")),
     RapidSection.Effects to listOf(
         Group("Glow & halation", "creative", true, "glowAmount", "halationAmount", "flareAmount"),
         Group("Grain", "grain", false, "grainAmount", "grainSize", "grainRoughness"),
@@ -65,17 +65,17 @@ private val groups = mapOf(
         Group("Pixelate", "pixelate", true, "pixelateAmount")))
 
 private val labels = mapOf(
-    "centré" to "Centre contrast", "centréX" to "Centre X", "centréY" to "Centre Y", "sharpnessThreshold" to "Edge threshold",
-    "lumaNoiseReduction" to "Brightness noise", "colorNoiseReduction" to "Colour noise",
-    "chromaticAberrationRedCyan" to "Red / cyan", "chromaticAberrationBlueYellow" to "Blue / yellow",
+    "centré" to "Center Contrast", "centréX" to "Center X", "centréY" to "Center Y", "sharpnessThreshold" to "Edge Threshold",
+    "lumaNoiseReduction" to "Brightness Noise", "colorNoiseReduction" to "Color Noise",
+    "chromaticAberrationRedCyan" to "Red / Cyan", "chromaticAberrationBlueYellow" to "Blue / Yellow",
     "glowAmount" to "Glow", "halationAmount" to "Halation", "flareAmount" to "Flare",
     "grainAmount" to "Amount", "grainSize" to "Size", "grainRoughness" to "Roughness",
     "vignetteAmount" to "Amount", "vignetteMidpoint" to "Midpoint", "vignetteRoundness" to "Roundness", "vignetteFeather" to "Feather",
-    "vignetteCenterX" to "Centre X", "vignetteCenterY" to "Centre Y", "pixelateAmount" to "Amount",
-    "monochromeFilterHue" to "Filter hue", "monochromeFilterStrength" to "Filter strength", "lutIntensity" to "Strength",
-    "shadowsTint" to "Shadows tint", "aquas" to "Aqua")
+    "vignetteCenterX" to "Center X", "vignetteCenterY" to "Center Y", "pixelateAmount" to "Amount",
+    "monochromeFilterHue" to "Filter Hue", "monochromeFilterStrength" to "Filter Strength", "lutIntensity" to "Strength",
+    "shadowsTint" to "Shadows Tint", "aquas" to "Aqua")
 internal fun controlLabel(key: String) = labels[key]
-    ?: key.replace(Regex("([a-z])([A-Z])"), "$1 $2").lowercase().replaceFirstChar { it.uppercase() }
+    ?: key.replace(Regex("([a-z])([A-Z])"), "$1 $2").split(' ').joinToString(" ") { word -> word.replaceFirstChar { it.uppercase() } }
 
 /** Every section of the grade, shared by the take editor and the project inspector. */
 @Composable internal fun RapidPanel(section: RapidSection, grade: RapidRawGrade, sourceWidth: Int, sourceHeight: Int,
@@ -118,12 +118,16 @@ internal fun controlLabel(key: String) = labels[key]
         GroupCard(group.title, group.tool?.let(grade::active), keys.any { grade.changed(it) },
             group.tool?.let { tool -> { on: Boolean -> change(grade.withActive(tool, on)) } },
             { change(keys.fold(grade) { next, key -> next.withValue(key, schema.defaultValue(key)) }) }) {
+            if (group.tool == "noiseReduction") RapidComputeSession.denoiseProblem?.let {
+                Text("Noise reduction does not work on this phone's GPU yet, so it is left out of the picture. ($it)",
+                    Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
             if (asShot != null && group.tool == "whiteBalance") { KelvinSliders(grade, asShot, change); return@GroupCard }
             keys.forEach { key -> when (key) {
                 "hsl" -> ColorMixer(grade, change)
                 "colorGrading" -> ColorWheels(grade, change)
                 "colorCalibration" -> NestedSliders(key, grade, { signed }, change)
-                "monochromeMix" -> if (grade.value("monochromeEnabled") == true) { Text("Brightness of each colour", style = MaterialTheme.typography.titleSmall); NestedSliders(key, grade, { signed }, change) }
+                "monochromeMix" -> if (grade.value("monochromeEnabled") == true) { Text("Brightness of Each Color", style = MaterialTheme.typography.titleSmall); NestedSliders(key, grade, { signed }, change) }
                 "monochromeToning" -> if (grade.value("monochromeEnabled") == true) { Text("Toning", style = MaterialTheme.typography.titleSmall); NestedSliders(key, grade, { if (it.endsWith("Hue")) degrees else if (it == "balance") signed else percent }, change) }
                 "monochromeFilm" -> if (grade.value("monochromeEnabled") == true)
                     Choices(listOf("neutral", "panchromatic", "balanced", "orthoPanchromatic", "extendedRed", "orthochromatic", "infrared"),
@@ -300,10 +304,10 @@ internal fun GradeSlider(key: String, value: Double, bounds: ParameterRange, acc
     val gesture = LocalRapidEditGesture.current
     val reset by rememberUpdatedState { change(default.coerceIn(bounds.min, bounds.max)) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f).onDoubleTap { reset() }.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+        Text(label, Modifier.weight(1f).onDoubleTap { reset() }.padding(top = 8.dp, bottom = 4.dp), style = MaterialTheme.typography.bodyMedium)
         Text(display, color = if (value == default) MaterialTheme.colorScheme.onSurfaceVariant else accent, style = MaterialTheme.typography.bodyMedium, modifier = Modifier
-            .combinedClickable(role = Role.Button, onClickLabel = "Enter value", onClick = { editing = true }, onDoubleClick = { reset() })
-            .padding(horizontal = 8.dp, vertical = 8.dp))
+            .combinedClickable(role = Role.Button, onClickLabel = "Enter Value", onClick = { editing = true }, onDoubleClick = { reset() })
+            .padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
     }
     val gradient = when {
         key == "hue" && bounds.min == -180.0 -> listOf(Color.Cyan, Color.Blue, Color.Magenta, Color.Red, Color.Yellow, Color.Green, Color.Cyan)

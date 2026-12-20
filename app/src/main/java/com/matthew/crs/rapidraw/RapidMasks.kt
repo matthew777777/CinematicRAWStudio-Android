@@ -12,9 +12,9 @@ enum class MaskShape(val key: String, val title: String, val hint: String) {
     Rectangle("rectangle", "Rectangle", "Drag inside to move, the dots to resize and turn."),
     Pen("pen", "Pen", "Tap to add points. Tap the first point to close the shape."),
     Brush("brush", "Brush", "Paint on the picture."),
-    Color("color", "Colour", "Tap a colour in the picture."),
+    Color("color", "Color", "Tap a color in the picture."),
     Luminance("luminance", "Brightness", "Tap a brightness in the picture."),
-    All("all", "Whole frame", "Covers the whole picture. Subtract from it or intersect with it.");
+    All("all", "Whole Frame", "Covers the whole picture. Subtract from it or intersect with it.");
     companion object {
         fun of(component: JSONObject) = entries.firstOrNull { it.key == component.optString("type") }
             ?: if (component.optString("type") == "flow") Brush else All

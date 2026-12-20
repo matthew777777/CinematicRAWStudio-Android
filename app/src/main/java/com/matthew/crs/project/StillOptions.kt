@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.crs.project
 
+import com.matthew.crs.StudioSlider
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,7 +22,7 @@ enum class ChromaSubsampling(val title: String, val value: Int) { Yuv422("4:2:2"
 data class JpegOptions(val quality: Int = 100, val subsampling: ChromaSubsampling = ChromaSubsampling.Yuv422, val displayP3: Boolean = false, val ultraHdr: Boolean = false)
 
 /** RawLens's JPEG XL output settings, which follow darktable's. */
-enum class JxlDepth(val title: String, val bits: Int) { Bit8("8 bit", 8), Bit10("10 bit", 10), Bit12("12 bit", 12), Bit16("16 bit", 16), Float32("32 bit float", 32) }
+enum class JxlDepth(val title: String, val bits: Int) { Bit8("8 Bit", 8), Bit10("10 Bit", 10), Bit12("12 Bit", 12), Bit16("16 Bit", 16), Float32("32 Bit Float", 32) }
 data class JxlOptions(val pq: Boolean = false, val depth: JxlDepth = JxlDepth.Bit16, val halfFloat: Boolean = false,
     val quality: Int = 100, val effort: Int = 7, val decodingSpeed: Int = 0, val displayP3: Boolean = false) {
     /** The half-float choice exists for 16 bit only; PQ needs 10 bits or more. */
@@ -93,7 +94,7 @@ data class StillMetadata(val make: String = "", val model: String = "", val lens
     }
     @Composable fun Number(title: String, value: Int, range: IntRange, display: String = "$value", set: (Int) -> Unit) {
         Row(Modifier.fillMaxWidth().padding(top = 12.dp)) { Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Text(display, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
-        Slider(value.toFloat(), { set(Math.round(it)) }, valueRange = range.first.toFloat()..range.last.toFloat(), steps = if (range.last - range.first < 12) range.last - range.first - 1 else 0)
+        StudioSlider(value.toFloat(), { set(Math.round(it)) }, valueRange = range.first.toFloat()..range.last.toFloat(), steps = if (range.last - range.first < 12) range.last - range.first - 1 else 0)
     }
     @Composable fun Toggle(title: String, on: Boolean, set: (Boolean) -> Unit) = Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { set(!on) }, verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(on, null)
@@ -101,27 +102,27 @@ data class StillMetadata(val make: String = "", val model: String = "", val lens
     @Composable fun Note(text: String) = Text(text, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text(if (raw) "Save frame" else "Export photo", style = MaterialTheme.typography.titleMedium)
+            Text(if (raw) "Save Frame" else "Export Photo", style = MaterialTheme.typography.titleMedium)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Pick("Format", StillFormat.entries.filter { raw || it != StillFormat.DNG }, options.format, { it.title }) { options = options.copy(format = it) }
                 val hdrNote = if (look == RapidOutput.Upstream) "Highlights above SDR white are kept for HDR screens." else "The ${look.title} look ends at SDR white. Choose the RapidRAW look to keep brighter highlights."
                 when (options.format) {
                     StillFormat.JPEG -> { val j = options.jpeg; fun set(next: JpegOptions) { options = options.copy(jpeg = next) }
-                        Number("JPEG quality", j.quality, 1..100, "${j.quality}%") { set(j.copy(quality = it)) }
-                        Pick("Chroma subsampling", ChromaSubsampling.entries, j.subsampling, { it.title }) { set(j.copy(subsampling = it)) }
+                        Number("JPEG Quality", j.quality, 1..100, "${j.quality}%") { set(j.copy(quality = it)) }
+                        Pick("Chroma Subsampling", ChromaSubsampling.entries, j.subsampling, { it.title }) { set(j.copy(subsampling = it)) }
                         Toggle("Display P3", j.displayP3) { set(j.copy(displayP3 = it)) }
-                        Toggle("Ultra HDR (gain map)", j.ultraHdr) { set(j.copy(ultraHdr = it)) }
+                        Toggle("Ultra HDR (gain Map)", j.ultraHdr) { set(j.copy(ultraHdr = it)) }
                         if (j.ultraHdr) Note("$hdrNote Other screens show the normal JPEG.")
                     }
                     StillFormat.JXL -> { val x = options.jxl; fun set(next: JxlOptions) { options = options.copy(jxl = next.resolved()) }
-                        Pick("Brightness range", listOf(false, true), x.pq, { if (it) "HDR PQ" else "SDR" }) { set(x.copy(pq = it)) }
+                        Pick("Brightness Range", listOf(false, true), x.pq, { if (it) "HDR PQ" else "SDR" }) { set(x.copy(pq = it)) }
                         if (x.pq) Note(hdrNote)
-                        Pick("Bit depth", JxlDepth.entries.filter { !x.pq || it != JxlDepth.Bit8 }, x.depth, { it.title }) { set(x.copy(depth = it)) }
-                        if (x.depth == JxlDepth.Bit16) Pick("Pixel type", listOf(false, true), x.halfFloat, { if (it) "Floating point" else "Unsigned integer" }) { set(x.copy(halfFloat = it)) }
+                        Pick("Bit Depth", JxlDepth.entries.filter { !x.pq || it != JxlDepth.Bit8 }, x.depth, { it.title }) { set(x.copy(depth = it)) }
+                        if (x.depth == JxlDepth.Bit16) Pick("Pixel Type", listOf(false, true), x.halfFloat, { if (it) "Floating Point" else "Unsigned Integer" }) { set(x.copy(halfFloat = it)) }
                         Number("Quality", x.quality, 4..100, if (x.isLossless) "Lossless" else "${x.quality}%") { set(x.copy(quality = it)) }
-                        Number("Encoding effort", x.effort, 1..9) { set(x.copy(effort = it)) }
+                        Number("Encoding Effort", x.effort, 1..9) { set(x.copy(effort = it)) }
                         if (x.effort > 7) Note("Efforts 8 and 9 can take minutes for a large photo.")
-                        Number("Decoding speed", x.decodingSpeed, 0..4) { set(x.copy(decodingSpeed = it)) }
+                        Number("Decoding Speed", x.decodingSpeed, 0..4) { set(x.copy(decodingSpeed = it)) }
                         if (!x.pq) Toggle("Display P3", x.displayP3) { set(x.copy(displayP3 = it)) }
                     }
                     StillFormat.TIFF16 -> Note("Uncompressed 16-bit sRGB, about 6 MB for every megapixel.")

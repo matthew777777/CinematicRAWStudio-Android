@@ -59,8 +59,8 @@ internal fun dragIntent(dx: Float, dy: Float, slop: Float): DragIntent = when {
     LaunchedEffect(sliding) {
         if (sliding) snapshotFlow { held.floatValue }.conflate().collect { if (sliding) onChange(it); delay(GRADE_STEP_MS) }
     }
-    val empty = MaterialTheme.colorScheme.secondaryContainer; val mark = MaterialTheme.colorScheme.onSecondaryContainer
-    Canvas(Modifier.fillMaxWidth().height(44.dp)
+    val empty = MaterialTheme.colorScheme.outline.copy(alpha = .5f); val mark = MaterialTheme.colorScheme.onSecondaryContainer
+    Canvas(Modifier.fillMaxWidth().height(36.dp)
         .pointerInput(Unit) {
             val slop = 14.dp.toPx(); val inset = 10.dp.toPx(); val reach = 24.dp.toPx()
             var tapTime = 0L; var tapAt = Offset.Zero
@@ -99,11 +99,13 @@ internal fun dragIntent(dx: Float, dy: Float, slop: Float): DragIntent = when {
             setProgress { onChange(it.coerceIn(0f, 1f)); true }
             customActions = listOf(CustomAccessibilityAction("Reset") { onReset(); true })
         }) {
-        // Material 3's slider: a thick track that leaves a gap around a tall handle.
+        // Material 3's slider in PhotonCamera's compact size: a 10 dp track, a gap, and a 36 dp handle.
         val inset = 10.dp.toPx(); val width = size.width - 2 * inset; val middle = size.height / 2
-        val thick = 16.dp.toPx(); val gap = 6.dp.toPx(); val outer = 8.dp.toPx(); val inner = 2.dp.toPx()
+        val thick = 10.dp.toPx(); val gap = 6.dp.toPx(); val outer = 5.dp.toPx(); val inner = 2.dp.toPx()
         val left = 0f; val right = size.width
-        val at = inset + (if (sliding) held.floatValue else position) * width; val home = inset + rest * width
+        val at = inset + (if (sliding) held.floatValue else position) * width; 
+        // A control that rests at an end fills from the very end of the track.
+        val home = if (rest <= 0f) left else if (rest >= 1f) right else inset + rest * width
         val colours = gradient?.let { Brush.horizontalGradient(it, inset, inset + width) }
         fun part(from: Float, to: Float, brush: Brush) {
             if (to - from < 1f) return
@@ -114,7 +116,8 @@ internal fun dragIntent(dx: Float, dy: Float, slop: Float): DragIntent = when {
         part(left, before, plain); part(after, right, plain)
         // Filled from the default value, so the direction of a change shows.
         if (colours == null) { if (home < before) part(home, before, SolidColor(accent)) else if (home > after) part(after, home, SolidColor(accent)) }
-        if (abs(home - at) > gap) drawCircle(mark, 2.dp.toPx(), Offset(home, middle))
+        // A gradient has no fill, so a dot marks its default.
+        if (colours != null && abs(home - at) > gap) drawCircle(mark, 2.dp.toPx(), Offset(home, middle))
         val handle = (if (sliding) 2.dp else 4.dp).toPx()
         drawRoundRect(accent, Offset(at - handle / 2, 0f), Size(handle, size.height), CornerRadius(handle / 2))
     }

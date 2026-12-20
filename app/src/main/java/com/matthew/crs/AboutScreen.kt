@@ -47,7 +47,7 @@ fun AboutSheet(onDismiss: () -> Unit) {
                 Text("Cinematic RAW Studio", style = MaterialTheme.typography.titleLarge)
                 Text("Version $version", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Free software including the AGPL-3.0 RapidRAW engine and GPL-3.0-or-later app components. It comes with no warranty. " +
-                    "The component licences and corresponding source must accompany redistribution.",
+                    "The component licenses and corresponding source must accompany redistribution.",
                     fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
                 Text("APPEARANCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
@@ -66,13 +66,13 @@ fun AboutSheet(onDismiss: () -> Unit) {
                         Text(c.name, fontSize = 14.sp)
                         Text("${c.license} · ${c.use}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Icon(Icons.Default.ChevronRight, "Read the licence", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Default.ChevronRight, "Read the License", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
     }
     open?.let { c ->
-        val text = remember(c) { runCatching { context.assets.open("licenses/${c.file}").bufferedReader().use { it.readText() } }.getOrDefault("Licence text missing") }
+        val text = remember(c) { runCatching { context.assets.open("licenses/${c.file}").bufferedReader().use { it.readText() } }.getOrDefault("License text missing") }
         Dialog(onDismissRequest = { open = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.88f), shape = MaterialTheme.shapes.large) {
                 Column(Modifier.padding(16.dp)) {
