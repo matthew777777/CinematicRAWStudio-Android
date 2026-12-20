@@ -34,6 +34,10 @@ pollster = { version = "=1.0.1", optional = true }
 # Unwinding: a damaged RAW file may panic inside the decoder, which must not end the app.
 panic = "unwind"
 
+[dev-dependencies]
+# SPIR-V of the compute shaders as wgpu 29 writes it, for offline driver compilers.
+naga = { version = "=29.0.4", features = ["wgsl-in", "spv-out"] }
+
 [[bin]]
 name = "render-fixture"
 path = "src/bin/render-fixture.rs"

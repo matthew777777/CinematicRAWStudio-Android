@@ -309,6 +309,7 @@ dependencies = [
  "imageproc",
  "libc",
  "log",
+ "naga",
  "pollster",
  "rawler",
  "rayon",

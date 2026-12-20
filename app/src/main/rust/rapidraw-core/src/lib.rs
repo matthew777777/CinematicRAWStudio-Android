@@ -288,3 +288,6 @@ pub mod lut_parsers;
 
 #[cfg(feature="gpu")]
 pub mod delivery;
+
+#[cfg(all(test, feature = "gpu"))]
+mod shader_dump;
