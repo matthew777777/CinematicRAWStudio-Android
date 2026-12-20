@@ -62,8 +62,8 @@ object LibraryMarks {
     }
 }
 
-enum class GallerySort(val title: String) { Date("Date modified"), Name("File name"), Size("File size"), Rating("Rating"), Length("Length") }
-enum class RatingRule(val title: String) { AtLeast("or higher"), Exactly("exactly"), AtMost("or lower") }
+enum class GallerySort(val title: String) { Date("Date Modified"), Name("File Name"), Size("File Size"), Rating("Rating"), Length("Length") }
+enum class RatingRule(val title: String) { AtLeast("or Higher"), Exactly("exactly"), AtMost("or Lower") }
 
 /** RapidRAW's View Options. The filters reset when the gallery is left; the rest is remembered. */
 data class GalleryOptions(
@@ -121,10 +121,10 @@ fun editedAmong(context: Context, keys: List<String>): Set<String> {
     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable private fun Dot(label: ColorLabel?, selected: Boolean, onClick: () -> Unit) {
-    Box(Modifier.size(40.dp).clickable(onClickLabel = label?.title ?: "No label", onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(40.dp).clickable(onClickLabel = label?.title ?: "No Label", onClick = onClick), contentAlignment = Alignment.Center) {
         Box(Modifier.size(26.dp).background(label?.color ?: Color.Transparent, CircleShape)
             .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline, CircleShape),
-            contentAlignment = Alignment.Center) { if (label == null) Icon(Icons.Default.Close, "No label", Modifier.size(14.dp)) }
+            contentAlignment = Alignment.Center) { if (label == null) Icon(Icons.Default.Close, "No Label", Modifier.size(14.dp)) }
     }
 }
 @Composable private fun Stars(rating: Int, onRate: (Int) -> Unit) = Row {
@@ -142,8 +142,8 @@ fun editedAmong(context: Context, keys: List<String>): Set<String> {
     ModalBottomSheet(onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("View options", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (options.filters > 0) TextButton({ onChange(options.withoutFilters()) }) { Text("Clear filters") }
+                Text("View Options", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (options.filters > 0) TextButton({ onChange(options.withoutFilters()) }) { Text("Clear Filters") }
             }
             Heading("SORT BY")
             Chips {
@@ -153,21 +153,21 @@ fun editedAmong(context: Context, keys: List<String>): Set<String> {
             Heading("THUMBNAILS")
             Chips {
                 listOf("Small", "Medium", "Large").forEachIndexed { i, t -> Chip(t, options.size == i) { onChange(options.copy(size = i)) } }
-                Chip("Whole picture", options.whole) { onChange(options.copy(whole = !options.whole)) }
+                Chip("Whole Picture", options.whole) { onChange(options.copy(whole = !options.whole)) }
                 Chip("Details", options.details) { onChange(options.copy(details = !options.details)) }
             }
             Heading("FILTER BY RATING")
             Stars(options.rating ?: 0) { onChange(options.copy(rating = if (options.rating == it) null else it)) }
             Chips {
                 if (options.rating != null && options.rating > 0) RatingRule.entries.forEach { r -> Chip(r.title, options.rule == r) { onChange(options.copy(rule = r)) } }
-                Chip("Not rated", options.rating == 0) { onChange(if (options.rating == 0) options.copy(rating = null) else options.copy(rating = 0, rule = RatingRule.Exactly)) }
+                Chip("Not Rated", options.rating == 0) { onChange(if (options.rating == 0) options.copy(rating = null) else options.copy(rating = 0, rule = RatingRule.Exactly)) }
             }
             Heading("FILTER BY FLAG")
             Chips { (Flag.entries + null).forEach { f -> Chip(f?.title ?: "Unflagged", f in options.flags) { onChange(options.copy(flags = options.flags.toggle(f))) } } }
-            Heading("FILTER BY COLOUR LABEL")
+            Heading("FILTER BY COLOR LABEL")
             Row { (ColorLabel.entries + null).forEach { l -> Dot(l, l in options.labels) { onChange(options.copy(labels = options.labels.toggle(l))) } } }
             Heading("FILTER BY EDIT STATUS")
-            Chips { listOf(true to "Edited", false to "Not edited").forEach { (e, t) -> Chip(t, options.edited == e) { onChange(options.copy(edited = if (options.edited == e) null else e)) } } }
+            Chips { listOf(true to "Edited", false to "Not Edited").forEach { (e, t) -> Chip(t, options.edited == e) { onChange(options.copy(edited = if (options.edited == e) null else e)) } } }
             if (types.size > 1) {
                 Heading("FILTER BY TYPE")
                 Chips { types.forEach { t -> Chip(t, t in options.types) { onChange(options.copy(types = options.types.toggle(t))) } } }
@@ -214,16 +214,17 @@ fun editedAmong(context: Context, keys: List<String>): Set<String> {
 
 /** Replaces the actions of one item while several are selected. */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun SelectionBar(keys: Set<String>, total: Int, onAll: () -> Unit, onClose: () -> Unit, onPaste: (() -> Unit)?, onReset: () -> Unit, onDelete: (() -> Unit)?) {
+@Composable fun SelectionBar(keys: Set<String>, total: Int, onAll: () -> Unit, onClose: () -> Unit, onPaste: (() -> Unit)?, onPreset: () -> Unit, onReset: () -> Unit, onDelete: (() -> Unit)?) {
     var marking by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClose) { Icon(Icons.Default.Close, "Cancel selection") }
+            IconButton(onClose) { Icon(Icons.Default.Close, "Cancel Selection") }
             Text("${keys.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            IconButton(onAll, enabled = keys.size < total) { Icon(Icons.Default.SelectAll, "Select all") }
-            IconButton({ marking = true }) { Icon(Icons.Default.StarBorder, "Rate, flag and label") }
-            if (onPaste != null) IconButton(onPaste) { Icon(Icons.Default.ContentPaste, "Paste settings") }
-            IconButton(onReset) { Icon(Icons.Default.RestartAlt, "Reset edits") }
+            IconButton(onAll, enabled = keys.size < total) { Icon(Icons.Default.SelectAll, "Select All") }
+            IconButton({ marking = true }) { Icon(Icons.Default.StarBorder, "Rate, Flag and Label") }
+            if (onPaste != null) IconButton(onPaste) { Icon(Icons.Default.ContentPaste, "Paste Settings") }
+            IconButton(onPreset) { Icon(Icons.Default.AutoAwesome, "Apply Preset") }
+            IconButton(onReset) { Icon(Icons.Default.RestartAlt, "Reset Edits") }
             if (onDelete != null) IconButton(onDelete) { Icon(Icons.Default.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error) }
         }
     }

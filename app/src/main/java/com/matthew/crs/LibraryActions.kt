@@ -45,19 +45,19 @@ fun TakeInfoSheet(take: Take, info: ClipInfo?, onDismiss: () -> Unit) {
             Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(take.modified)), fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
-            if (info == null) { Text("Reading take…", color = MaterialTheme.colorScheme.onSurfaceVariant); return@Column }
+            if (info == null) { Text("Reading capture…", color = MaterialTheme.colorScheme.onSurfaceVariant); return@Column }
             SheetGroup("PICTURE")
             SheetRow("Resolution", "${info.width} × ${info.height}${if (info.rgb) " (binned RGB)" else ""}")
-            if (info.bitDepth > 0) SheetRow("Bit depth", "${info.bitDepth}-bit${if (info.rgb) "" else " Bayer"}")
+            if (info.bitDepth > 0) SheetRow("Bit Depth", "${info.bitDepth}-bit${if (info.rgb) "" else " Bayer"}")
             if (info.codecName.isNotEmpty()) SheetRow("Codec", "CRAW ${info.codecName}")
-            SheetRow("Frame rate", "%.3f".format(info.fps).trimEnd('0').trimEnd('.') + " fps")
+            SheetRow("Frame Rate", "%.3f".format(info.fps).trimEnd('0').trimEnd('.') + " fps")
             SheetRow("Duration", "${formatDuration(info.durationSeconds)} · ${info.frames} frames")
             SheetGroup("CAPTURE")
             val camera = listOf(info.make, info.model).filter { it.isNotBlank() && it != "Unknown" }.joinToString(" ")
             SheetRow("Camera", camera.ifEmpty { info.camera })
             if (info.iso > 0) SheetRow("ISO", "${info.iso}")
             if (info.exposureSeconds > 0) SheetRow("Shutter", shutter(info.exposureSeconds))
-            if (info.neutral.size == 3) SheetRow("As-shot neutral", info.neutral.joinToString { "%.4f".format(it) })
+            if (info.neutral.size == 3) SheetRow("As-Shot Neutral", info.neutral.joinToString { "%.4f".format(it) })
             SheetGroup("AUDIO")
             SheetRow("Audio", if (info.hasAudio) "${info.audioRate / 1000.0} kHz · ${info.audioBits}-bit · ${if (info.audioChannels == 1) "mono" else "${info.audioChannels} ch"}" else "None")
             SheetGroup("FILE")
@@ -88,21 +88,22 @@ internal fun SheetRow(label: String, value: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TakeActionsSheet(take: Take, onDismiss: () -> Unit, onEdit: () -> Unit, onInfo: () -> Unit, onExport: () -> Unit,
-    onExportDng: () -> Unit, onCompact: () -> Unit, onAddToProject: () -> Unit, onDelete: () -> Unit, onSelect: () -> Unit, onPaste: (() -> Unit)? = null) {
+    onExportDng: () -> Unit, onCompact: () -> Unit, onAddToProject: () -> Unit, onDelete: () -> Unit, onSelect: () -> Unit, onPaste: (() -> Unit)? = null, onPreset: (() -> Unit)? = null) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Text(take.name.removeSuffix(".craw"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             MarkEditor(listOf(take.uri.toString()))
             SheetAction(Icons.Default.Tune, "Edit", onEdit)
             SheetAction(Icons.Default.CheckCircle, "Select", onSelect)
-            if (onPaste != null) SheetAction(Icons.Default.ContentPaste, "Paste settings", onPaste)
-            SheetAction(Icons.Default.VideoLibrary, "Add to project", onAddToProject)
-            SheetAction(Icons.Default.FileUpload, "Export video", onExport)
+            if (onPaste != null) SheetAction(Icons.Default.ContentPaste, "Paste Settings", onPaste)
+            if (onPreset != null) SheetAction(Icons.Default.AutoAwesome, "Apply Preset", onPreset)
+            SheetAction(Icons.Default.VideoLibrary, "Add to Project", onAddToProject)
+            SheetAction(Icons.Default.FileUpload, "Export Video", onExport)
             SheetAction(Icons.Default.Folder, "Export CinemaDNG", onExportDng)
             SheetAction(Icons.Default.Archive, "Convert to CRAW Dense", onCompact)
             SheetAction(Icons.Default.Info, "Info", onInfo)
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
-            SheetAction(Icons.Default.DeleteOutline, "Delete take", onDelete, danger = true)
+            SheetAction(Icons.Default.DeleteOutline, "Delete Capture", onDelete, danger = true)
         }
     }
 }
@@ -137,16 +138,16 @@ fun AddToProjectDialog(take: Take, onDismiss: () -> Unit, onAdded: (String) -> U
                     ProjectStore.save(context, project)
                     project.id
                 }
-            }.onSuccess(onAdded).onFailure { error = it.message ?: "Cannot add the take"; busy = false }
+            }.onSuccess(onAdded).onFailure { error = it.message ?: "Cannot add the capture"; busy = false }
         }
     }
-    AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("Add to project") }, text = {
+    AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("Add to Project") }, text = {
         Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
             when {
                 busy -> Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(20.dp)); Spacer(Modifier.width(12.dp)); Text("Adding…") }
                 projects == null -> CircularProgressIndicator(Modifier.size(20.dp))
                 else -> {
-                    TextButton(onClick = { add(null) }) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("New project") }
+                    TextButton(onClick = { add(null) }) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("New Project") }
                     projects!!.forEach { p -> TextButton(onClick = { add(p) }) { Text(p.name) } }
                 }
             }

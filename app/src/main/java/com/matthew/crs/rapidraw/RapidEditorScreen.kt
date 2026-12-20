@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.matthew.crs.rapidraw
 
+import com.matthew.crs.StudioSlider
 import android.net.Uri
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -136,6 +137,8 @@ import kotlinx.coroutines.*
     }
     tools.Sync(grade)
     var reset by remember { mutableStateOf(false) }
+    var presets by remember { mutableStateOf(false) }
+    var savePreset by remember { mutableStateOf(false) }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().height(52.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -171,18 +174,21 @@ import kotlinx.coroutines.*
                     stillLaunchers.getValue(format).launch(if(photo) "${p.name}.${format.extension}" else FrameStills.name(p,stillFrame,format))
                 }
                 if(saving || extracting) CircularProgressIndicator(Modifier.padding(horizontal=12.dp).size(20.dp),strokeWidth=2.dp)
-                else if(photo) IconButton({choosing=true},enabled=project!=null) { Icon(Icons.Default.FileUpload,"Export photo") }
+                else if(photo) IconButton({choosing=true},enabled=project!=null) { Icon(Icons.Default.FileUpload,"Export Photo") }
                 if(choosing) StillExportSheet(stillOptions,raw=!photo,look=grade.output,onDismiss={choosing=false}) { choosing=false; saveStill(it) }
                 Box {
                     IconButton(onClick={menu=true}) { Icon(Icons.Default.MoreVert,"More") }
                     DropdownMenu(menu,{menu=false}) {
-                        DropdownMenuItem({Text("Copy grade")},{ menu=false; SettingsClipboard.copy(context,RapidGradeSnapshot(saved)) })
-                        DropdownMenuItem({Text("Paste grade")},{ menu=false; SettingsClipboard.copied?.let { change(it.grade()) } },enabled=SettingsClipboard.copied!=null)
-                        DropdownMenuItem({Text("Reset grade")},{ menu=false; reset=true })
+                        DropdownMenuItem({Text("Presets")},{ menu=false; presets=true })
+                        DropdownMenuItem({Text("Save as Preset")},{ menu=false; savePreset=true })
+                        HorizontalDivider()
+                        DropdownMenuItem({Text("Copy Grade")},{ menu=false; SettingsClipboard.copy(context,RapidGradeSnapshot(saved)) })
+                        DropdownMenuItem({Text("Paste Grade")},{ menu=false; SettingsClipboard.copied?.let { change(it.grade()) } },enabled=SettingsClipboard.copied!=null)
+                        DropdownMenuItem({Text("Reset Grade")},{ menu=false; reset=true })
                         if(!photo) {
                             HorizontalDivider()
-                            if(onEditPhoto!=null) DropdownMenuItem({Text("Edit frame as photo")},{ menu=false; editFrame() },enabled=project!=null && !extracting)
-                            DropdownMenuItem({Text("Save frame…")},{ menu=false; choosing=true },enabled=project!=null && !saving)
+                            if(onEditPhoto!=null) DropdownMenuItem({Text("Edit Frame as Photo")},{ menu=false; editFrame() },enabled=project!=null && !extracting)
+                            DropdownMenuItem({Text("Save Frame…")},{ menu=false; choosing=true },enabled=project!=null && !saving)
                         }
                     }
                 }
@@ -236,15 +242,15 @@ import kotlinx.coroutines.*
                             var seek by remember { mutableFloatStateOf(engine.index.toFloat()) }
                             var dragging by remember { mutableStateOf(false) }
                             LaunchedEffect(engine.index) { if(!dragging) seek=engine.index.toFloat() }
-                            Slider(seek,{ dragging=true; seek=it; engine.seek(it.toLong()) },valueRange=0f..(p.frameCount-1).coerceAtLeast(1).toFloat(),
-                                onValueChangeFinished={ dragging=false; engine.seek(seek.toLong()) },enabled=!ExportQueue.running,modifier=Modifier.padding(horizontal=12.dp).height(28.dp))
+                            StudioSlider(seek,{ dragging=true; seek=it; engine.seek(it.toLong()) },valueRange=0f..(p.frameCount-1).coerceAtLeast(1).toFloat(),
+                                onValueChangeFinished={ dragging=false; engine.seek(seek.toLong()) },enabled=!ExportQueue.running,modifier=Modifier.padding(horizontal=12.dp).height(28.dp),handle=28.dp)
                             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
                                 Text("${engine.index+1} / ${p.frameCount}",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                IconButton(onClick={ engine.seek(engine.index-1) },enabled=!ExportQueue.running && engine.index>0) { Icon(Icons.Default.SkipPrevious,"Previous frame") }
+                                IconButton(onClick={ engine.seek(engine.index-1) },enabled=!ExportQueue.running && engine.index>0) { Icon(Icons.Default.SkipPrevious,"Previous Frame") }
                                 FilledIconButton(onClick={ if(engine.playing)engine.pause() else engine.play() },enabled=!ExportQueue.running) { Icon(if(engine.playing) Icons.Default.Pause else Icons.Default.PlayArrow,if(engine.playing) "Pause" else "Play") }
-                                IconButton(onClick={ engine.seek(engine.index+1) },enabled=!ExportQueue.running && engine.index<p.frameCount-1) { Icon(Icons.Default.SkipNext,"Next frame") }
+                                IconButton(onClick={ engine.seek(engine.index+1) },enabled=!ExportQueue.running && engine.index<p.frameCount-1) { Icon(Icons.Default.SkipNext,"Next Frame") }
                                 Row(Modifier.weight(1f),horizontalArrangement=Arrangement.End) {
-                                    if(onEditPhoto!=null) IconButton(::editFrame,enabled=!ExportQueue.running && !extracting) { Icon(Icons.Default.PhotoCamera,"Edit frame as photo") }
+                                    if(onEditPhoto!=null) IconButton(::editFrame,enabled=!ExportQueue.running && !extracting) { Icon(Icons.Default.PhotoCamera,"Edit Frame as Photo") }
                                     CompareButton(tools)
                                 }
                             }
@@ -264,7 +270,9 @@ import kotlinx.coroutines.*
             }
         }
     }
-    if(reset) AlertDialog({reset=false},title={Text("Reset the grade?")},text={Text("All settings, masks and the LUT go back to neutral. You can undo this.")},
+    if(presets) PresetSheet({presets=false},onSave={ presets=false; savePreset=true }) { presets=false; change(it.applyTo(grade)) }
+    if(savePreset) SavePresetDialog(grade) { savePreset=false }
+    if(reset) AlertDialog({reset=false},title={Text("Reset the Grade?")},text={Text("All settings, masks and the LUT go back to neutral. You can undo this.")},
         confirmButton={TextButton({ reset=false; change(RapidDefaults.schema.defaults(grade.output)) }) {Text("Reset")}},
         dismissButton={TextButton({reset=false}) {Text("Cancel")}})
     }
