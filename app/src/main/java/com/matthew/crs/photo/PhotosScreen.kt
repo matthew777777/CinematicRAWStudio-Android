@@ -53,7 +53,7 @@ import kotlinx.coroutines.*
     var presetFor by remember { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(Unit) { SettingsClipboard.load(context); LibraryMarks.load(context) }
     LaunchedEffect(options) { PhotoLibrary.options = options }
-    fun type(photo: Photo) = if (photo.origin == PhotoOrigin.Frame) "Frame" else photo.name.substringAfterLast('.').uppercase()
+    fun type(photo: Photo) = photo.type
     val edited by produceState(emptySet<String>(), photos, options.edited != null, PhotoThumbs.revision.intValue) {
         if (options.edited != null) value = withContext(Dispatchers.IO) { editedAmong(context, photos.orEmpty().map { it.uri.toString() }) }
     }
@@ -165,7 +165,7 @@ import kotlinx.coroutines.*
                     scope.launch { withContext(Dispatchers.IO) { RapidGradeStore.save(context, photo.uri.toString(), copied.grade()); PhotoThumbs.forget(context, photo.uri) } }
                 }) }
                 SheetAction(Icons.Default.AutoAwesome, "Apply Preset", { actions = null; presetFor = setOf(photo.uri.toString()) })
-                if (photo.origin == PhotoOrigin.Frame) SheetAction(Icons.Default.Save, "Save DNG", { actions = null; copying = photo; saveCopy.launch(photo.name) })
+                if (photo.origin == PhotoOrigin.Frame && photo.name.endsWith(".dng")) SheetAction(Icons.Default.Save, "Save DNG", { actions = null; copying = photo; saveCopy.launch(photo.name) })
                 SheetAction(Icons.Default.Info, "Info", { actions = null; info = photo })
                 if (photo.origin != PhotoOrigin.Folder) SheetAction(Icons.Default.DeleteOutline,
                     if (photo.origin == PhotoOrigin.Frame) "Delete Photo" else "Remove from Photos", { actions = null; remove = photo }, danger = true)
@@ -180,7 +180,7 @@ import kotlinx.coroutines.*
     }
     if (deleteSelected) {
         val doomed = photos.orEmpty().filter { it.uri.toString() in selected }; val frames = doomed.count { it.origin == PhotoOrigin.Frame }
-        ConfirmDialog("Remove ${doomed.size} Photos?", (if (frames > 0) "$frames taken out of captures are deleted with their edits. " else "") +
+        ConfirmDialog("Remove ${doomed.size} Photos?", (if (frames > 0) "$frames stored in the app are deleted with their edits; the captures or files they came from stay. " else "") +
             (if (frames < doomed.size) "Imported files stay where they are." else ""), "Remove", { deleteSelected = false }) {
             selected = emptySet()
             scope.launch {
@@ -205,7 +205,7 @@ import kotlinx.coroutines.*
     remove?.let { photo ->
         val frame = photo.origin == PhotoOrigin.Frame
         AlertDialog({ remove = null }, title = { Text(if (frame) "Delete Photo?" else "Remove from Photos?") },
-            text = { Text(if (frame) "This photo and its edits are deleted. The capture it came from stays." else "The file itself stays where it is.") },
+            text = { Text(if (frame) "This photo and its edits are deleted. The capture or file it came from stays." else "The file itself stays where it is.") },
             confirmButton = { TextButton({
                 remove = null
                 scope.launch {
@@ -233,7 +233,7 @@ import kotlinx.coroutines.*
         else if (failed) Icon(Icons.Default.BrokenImage, photo.name, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         MarkBadge(LibraryMarks.of(photo.uri.toString()), Modifier.align(Alignment.TopEnd).padding(6.dp))
-        if (options.details) Text(if (photo.origin == PhotoOrigin.Frame) "FRAME" else photo.name.substringAfterLast('.').uppercase(),
+        if (options.details) Text(photo.type.uppercase(),
             Modifier.align(Alignment.BottomStart).padding(6.dp).background(Color(0xB3000000), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
             color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

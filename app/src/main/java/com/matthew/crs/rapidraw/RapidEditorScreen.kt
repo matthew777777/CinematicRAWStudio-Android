@@ -80,8 +80,11 @@ import kotlinx.coroutines.*
         if(source==null) return@LaunchedEffect
         try {
             val loaded=withContext(Dispatchers.IO) {
-                val asset=if(RawPhotoNames.isRaw(ProjectMedia.name(context,source))) ProjectMedia.importPhoto(context,source) else ProjectMedia.importRaw(context,source)
-                val stored=RapidGradeStore.load(context,source.toString(),RapidDefaults.schema) ?: RapidDefaults.schema.defaults()
+                val asset=when {
+                    RawPhotoNames.isRaw(ProjectMedia.name(context,source)) -> ProjectMedia.importPhoto(context,source)
+                    else -> ProjectMedia.importFootage(context,source)
+                }
+                val stored=RapidGradeStore.load(context,source.toString(),RapidDefaults.schema) ?: RapidDefaults.grade(asset.kind==AssetKind.VIDEO)
                 val (pw,ph)=framedProjectSize(asset.width,asset.height,stored)
                 SequenceProject(name=asset.name.substringBeforeLast('.'),width=pw,height=ph,
                     rate=FrameRate.fromFps(asset.fps)).append(asset,grade=RapidGradeSnapshot(stored.encode()))
@@ -175,7 +178,7 @@ import kotlinx.coroutines.*
                 }
                 if(saving || extracting) CircularProgressIndicator(Modifier.padding(horizontal=12.dp).size(20.dp),strokeWidth=2.dp)
                 else if(photo) IconButton({choosing=true},enabled=project!=null) { Icon(Icons.Default.FileUpload,"Export Photo") }
-                if(choosing) StillExportSheet(stillOptions,raw=!photo,look=grade.output,onDismiss={choosing=false}) { choosing=false; saveStill(it) }
+                if(choosing) StillExportSheet(stillOptions,raw=asset?.kind==AssetKind.CRAW,photo=photo,look=grade.output,onDismiss={choosing=false}) { choosing=false; saveStill(it) }
                 Box {
                     IconButton(onClick={menu=true}) { Icon(Icons.Default.MoreVert,"More") }
                     DropdownMenu(menu,{menu=false}) {
@@ -187,7 +190,7 @@ import kotlinx.coroutines.*
                         DropdownMenuItem({Text("Reset Grade")},{ menu=false; reset=true })
                         if(!photo) {
                             HorizontalDivider()
-                            if(onEditPhoto!=null) DropdownMenuItem({Text("Edit Frame as Photo")},{ menu=false; editFrame() },enabled=project!=null && !extracting)
+                            if(onEditPhoto!=null && asset?.kind==AssetKind.CRAW) DropdownMenuItem({Text("Edit Frame as Photo")},{ menu=false; editFrame() },enabled=project!=null && !extracting)
                             DropdownMenuItem({Text("Save Frame…")},{ menu=false; choosing=true },enabled=project!=null && !saving)
                         }
                     }
@@ -250,7 +253,7 @@ import kotlinx.coroutines.*
                                 FilledIconButton(onClick={ if(engine.playing)engine.pause() else engine.play() },enabled=!ExportQueue.running) { Icon(if(engine.playing) Icons.Default.Pause else Icons.Default.PlayArrow,if(engine.playing) "Pause" else "Play") }
                                 IconButton(onClick={ engine.seek(engine.index+1) },enabled=!ExportQueue.running && engine.index<p.frameCount-1) { Icon(Icons.Default.SkipNext,"Next Frame") }
                                 Row(Modifier.weight(1f),horizontalArrangement=Arrangement.End) {
-                                    if(onEditPhoto!=null) IconButton(::editFrame,enabled=!ExportQueue.running && !extracting) { Icon(Icons.Default.PhotoCamera,"Edit Frame as Photo") }
+                                    if(onEditPhoto!=null && asset?.kind==AssetKind.CRAW) IconButton(::editFrame,enabled=!ExportQueue.running && !extracting) { Icon(Icons.Default.PhotoCamera,"Edit Frame as Photo") }
                                     CompareButton(tools)
                                 }
                             }
@@ -259,6 +262,10 @@ import kotlinx.coroutines.*
                 }
                 val controls: @Composable () -> Unit = {
                     Column(Modifier.fillMaxSize()) {
+                        if(source!=null && asset?.kind==AssetKind.VIDEO) Box(Modifier.padding(horizontal=12.dp)) { SourceColorPicker(asset.log,enabled=!ExportQueue.running) { log ->
+                            SourceColor.save(context,source.toString(),log)
+                            project=project?.let { p -> p.copy(assets=p.assets.map { it.copy(log=log) }) }?.also { player?.update(it) }
+                        } }
                         SectionTabs(tools)
                         key(tools.section) { Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             RapidPanel(tools.section,grade,asset?.width ?: 128,asset?.height ?: 72,tools,::change)

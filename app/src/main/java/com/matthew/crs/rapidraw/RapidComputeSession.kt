@@ -19,6 +19,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
     var outputHeight=height
         private set
     init { require(width>0 && height>0); handle=nativeCreate(width,height); check(handle!=0L) }
+    /** RAW: scene-linear Rec.2020 light. Otherwise the engine expects that light sRGB-encoded (extended above 1). */
     @Synchronized fun uploadLinearFrame(frame: ByteBuffer,isRaw: Boolean) {
         check(handle!=0L); require(frame.isDirect && frame.capacity().toLong()==width.toLong()*height*8)
         nativeUpload(handle,frame,isRaw); sourceRaw=isRaw
@@ -54,7 +55,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         a.isRaw==b.isRaw && a.sceneReferred==b.sceneReferred && a.dngBaseline==b.dngBaseline &&
         a.highlightPreservation==b.highlightPreservation && a.baselineEnabled==b.baselineEnabled &&
         a.baselineAmount==b.baselineAmount && a.compensateHighlights==b.compensateHighlights &&
-        a.upstreamTonemapperOverride==b.upstreamTonemapperOverride && a.coordinateScale==b.coordinateScale &&
+        a.upstreamTonemapperOverride==b.upstreamTonemapperOverride && a.coordinateScale==b.coordinateScale && a.sourcePeak==b.sourcePeak &&
         kotlin.math.abs(a.asShotTemperature-b.asShotTemperature)<0.5 &&
         kotlin.math.abs(a.asShotTint-b.asShotTint)<0.05
     private fun parameters(grade: RapidRawGrade,metadata: RapidSourceMetadata,overlay: Int?=null,target: RenderTarget=RenderTarget.Srgb): ByteBuffer {

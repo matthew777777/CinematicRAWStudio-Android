@@ -18,7 +18,10 @@ data class ClipInfo(
     val make: String = "", val model: String = "",
     /** AsShotNeutral of frame 0 (camera RGB of white), empty if unknown. */
     val neutral: List<Double> = emptyList(),
+    /** MP4/MOV files: the video codec's name. Empty for CRAW takes. */
+    val video: String = "",
 ) {
+    val isVideo: Boolean get() = video.isNotEmpty()
     val durationSeconds: Double get() = if (fps > 0) frames / fps else 0.0
     val hasAudio: Boolean get() = audioRate > 0 && audioChannels > 0 && audioBits > 0
     val codecName: String get() = codecName(codec)

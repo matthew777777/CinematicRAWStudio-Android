@@ -6,6 +6,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/rapidraw_host.cmake)
 set(CRAW ${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/craw)
 add_library(crs SHARED
     clip_jni.cpp
+    video_yuv_jni.cpp
     craw_compact.cpp
     craw_compact_jni.cpp
     ${CRAW}/encoder/src/Dense.cpp

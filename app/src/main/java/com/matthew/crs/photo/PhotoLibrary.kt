@@ -21,9 +21,17 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
-/** Where a photo in the Photos tab comes from; decides what removing it does. */
+/** Where a photo in the Photos tab comes from; decides what removing it does. Frame: a file of the app's own. */
 enum class PhotoOrigin { Folder, Imported, Frame }
-data class Photo(val uri: Uri, val name: String, val bytes: Long, val modified: Long, val origin: PhotoOrigin)
+data class Photo(val uri: Uri, val name: String, val bytes: Long, val modified: Long, val origin: PhotoOrigin) {
+    /** "Frame" for one taken out of a capture, otherwise the file type. Photos other apps sent end in a longer id. */
+    val type: String get() = type(name, origin)
+    companion object {
+        private val RECEIVED = Regex("_[0-9a-f]{12}\\.[a-z0-9]+$")
+        fun type(name: String, origin: PhotoOrigin) =
+            if (origin == PhotoOrigin.Frame && !RECEIVED.containsMatchIn(name)) "Frame" else name.substringAfterLast('.').uppercase()
+    }
+}
 
 /** The photos of the Photos tab: a chosen folder, single imports, and frames taken out of CRAW takes. */
 object PhotoLibrary {
@@ -96,7 +104,7 @@ object PhotoLibrary {
     }
 
     private fun frameFolder(context: Context) = File(context.filesDir, "photos")
-    private fun frames(context: Context): List<Photo> = frameFolder(context).listFiles { f -> f.name.endsWith(".dng") }.orEmpty()
+    private fun frames(context: Context): List<Photo> = frameFolder(context).listFiles { f -> RawPhotoNames.isRaw(f.name) }.orEmpty()
         .map { Photo(Uri.fromFile(it), it.name, it.length(), it.lastModified(), PhotoOrigin.Frame) }
 
     /**
@@ -119,6 +127,33 @@ object PhotoLibrary {
             check(part.renameTo(file)) { "Cannot store the photo" }
         } finally { part.delete() }
         return uri
+    }
+
+    /** Asks to read [uri] after this session too; false when the sender lends it only for now. */
+    fun keepAccess(context: Context, uri: Uri): Boolean =
+        runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess
+
+    /**
+     * Keeps a RAW photo another app opened or shared, and returns where. Permission to read it usually ends with this
+     * session, so the app stores a copy, named after its contents: the same photo again opens with its edits.
+     */
+    fun receive(context: Context, uri: Uri): Uri {
+        val name = ProjectMedia.name(context, uri)
+        if (RawPhotoNames.isRaw(name) && uri.scheme == "content" && keepAccess(context, uri)) { import(context, listOf(uri)); return uri }
+        val folder = frameFolder(context).apply { mkdirs() }
+        val part = File.createTempFile("incoming", ".part", folder)
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            (context.contentResolver.openInputStream(uri) ?: error("the file is unavailable")).use { input ->
+                java.security.DigestOutputStream(part.outputStream(), digest).use { input.copyTo(it, 1 shl 18) }
+            }
+            check(part.length() > 0) { "the file is empty" }
+            val id = digest.digest().take(6).joinToString("") { "%02x".format(it) }
+            val extension = if (RawPhotoNames.isRaw(name)) name.substringAfterLast('.').lowercase() else "dng"
+            val file = File(folder, "${name.substringBeforeLast('.').replace(Regex("[^a-zA-Z0-9_-]"), "_").take(60)}_$id.$extension")
+            check(file.exists() || part.renameTo(file)) { "the photo cannot be stored" }
+            return Uri.fromFile(file)
+        } finally { part.delete() }
     }
 
     /** Takes a photo out of the tab. Only a frame's own copy is deleted; other files are never touched. */

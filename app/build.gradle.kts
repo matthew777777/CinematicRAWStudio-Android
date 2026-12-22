@@ -13,8 +13,8 @@ android {
         applicationId = providers.gradleProperty("crsApplicationId").orElse("com.matthew.crs").get()
         minSdk = 30
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 10
+        versionName = "0.10.0"
         // -PtestRunner=androidx.test.runner.AndroidJUnitRunner for the JUnit device tests (Firebase Test Lab runs only those).
         testInstrumentationRunner = (project.findProperty("testRunner") as String?) ?: "com.matthew.crs.ProjectInstrumentation"
         // As RawLens: 64- and 32-bit ARM, so every device that runs RawLens runs this app.

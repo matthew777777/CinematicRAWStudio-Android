@@ -47,10 +47,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
-data class Take(val uri: Uri, val name: String, val bytes: Long, val modified: Long)
+data class Take(val uri: Uri, val name: String, val bytes: Long, val modified: Long) {
+    val isVideo: Boolean get() = com.matthew.crs.project.ProjectMedia.isVideoName(name)
+}
 data class TakeCard(val thumb: Bitmap?, val info: ClipInfo?)
 
 private const val PREFS = "gallery"
+private const val VIDEO_TYPE = "MP4 / MOV"
 
 internal object Thumbs {
     /** Pictures by size, not by count; what is known about a take stays. */
@@ -62,14 +65,15 @@ internal object Thumbs {
         card.info?.let { infos[key] = it }
         return TakeCard(small, card.info).also { cache.put(key, it) }
     }
+    fun forget(key: String) { cache.remove(key) }
     /** Last listing per folder: returning to the gallery shows it at once, then refreshes. */
     val listings = HashMap<String, List<Take>>()
     /** Takes without a stored preview are developed: not a whole screen of them at once. */
     val loading = kotlinx.coroutines.sync.Semaphore(2)
 }
 
-/** One DocumentsContract query for name, size and date of every child (no per-file IPC). */
-internal fun listTakes(context: Context, tree: Uri): List<Take> {
+/** One DocumentsContract query for name, size and date of every child (no per-file IPC). [videos]: MP4/MOV files too. */
+internal fun listTakes(context: Context, tree: Uri, videos: Boolean = false): List<Take> {
     val parent = android.provider.DocumentsContract.getTreeDocumentId(tree)
     val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
     val cols = arrayOf(
@@ -82,7 +86,7 @@ internal fun listTakes(context: Context, tree: Uri): List<Take> {
     context.contentResolver.query(children, cols, null, null, null)?.use { c ->
         while (c.moveToNext()) {
             val name = c.getString(1) ?: continue
-            if (!name.endsWith(".craw", ignoreCase = true)) continue
+            if (!name.endsWith(".craw", ignoreCase = true) && !(videos && com.matthew.crs.project.ProjectMedia.isVideoName(name) && !name.startsWith("."))) continue
             val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
             out += Take(uri, name, c.getLong(2), c.getLong(3))
         }
@@ -92,17 +96,19 @@ internal fun listTakes(context: Context, tree: Uri): List<Take> {
 
 /** Disk cache of 480 px thumbnails + metadata, keyed by Uri, size and mtime. */
 // v3: DualGreen / RapidRAW 1.7.3 development and CRAW RGB previews.
-private fun diskKey(take: Take) = Integer.toHexString("v3|${take.uri}|${take.bytes}|${take.modified}".hashCode())
+private fun diskKey(context: Context, take: Take) = Integer.toHexString(("v3|${take.uri}|${take.bytes}|${take.modified}" +
+    if (take.isVideo) "|video|" + com.matthew.crs.project.SourceColor.saved(context, take.uri.toString()) else "").hashCode())
 
 private fun readDisk(context: Context, take: Take): TakeCard? = runCatching {
     val dir = java.io.File(context.cacheDir, "thumbs")
-    val json = java.io.File(dir, diskKey(take) + ".json").takeIf { it.exists() }?.readText() ?: return null
+    val json = java.io.File(dir, diskKey(context, take) + ".json").takeIf { it.exists() }?.readText() ?: return null
     val o = org.json.JSONObject(json)
     val info = ClipInfo(o.getInt("width"), o.getInt("height"), o.getInt("frames"), o.getDouble("fps"), o.getBoolean("rgb"),
         o.getString("camera"), o.getInt("iso"), o.getDouble("exposure"), o.getInt("audioRate"), o.getInt("audioChannels"),
         o.getInt("audioBits"), o.getLong("wavSize"), o.getBoolean("recovered"), o.optInt("codec"), o.optInt("bitDepth"),
-        o.optString("make"), o.optString("model"), o.optJSONArray("neutral")?.let { a -> List(a.length()) { a.getDouble(it) } } ?: emptyList())
-    val jpg = java.io.File(dir, diskKey(take) + ".jpg")
+        o.optString("make"), o.optString("model"), o.optJSONArray("neutral")?.let { a -> List(a.length()) { a.getDouble(it) } } ?: emptyList(),
+        o.optString("video"))
+    val jpg = java.io.File(dir, diskKey(context, take) + ".jpg")
     TakeCard(if (jpg.exists()) android.graphics.BitmapFactory.decodeFile(jpg.path, android.graphics.BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }) else null, info)
 }.getOrNull()
 
@@ -110,12 +116,12 @@ private fun writeDisk(context: Context, take: Take, card: TakeCard) {
     runCatching {
         val i = card.info ?: return
         val dir = java.io.File(context.cacheDir, "thumbs").apply { mkdirs() }
-        card.thumb?.let { b -> java.io.File(dir, diskKey(take) + ".jpg").outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) } }
-        java.io.File(dir, diskKey(take) + ".json").writeText(org.json.JSONObject().apply {
+        card.thumb?.let { b -> java.io.File(dir, diskKey(context, take) + ".jpg").outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) } }
+        java.io.File(dir, diskKey(context, take) + ".json").writeText(org.json.JSONObject().apply {
             put("width", i.width); put("height", i.height); put("frames", i.frames); put("fps", i.fps); put("rgb", i.rgb)
             put("camera", i.camera); put("iso", i.iso); put("exposure", i.exposureSeconds); put("audioRate", i.audioRate)
             put("audioChannels", i.audioChannels); put("audioBits", i.audioBits); put("wavSize", i.wavSize); put("recovered", i.recovered)
-            put("codec", i.codec); put("bitDepth", i.bitDepth); put("make", i.make); put("model", i.model)
+            put("codec", i.codec); put("bitDepth", i.bitDepth); put("make", i.make); put("model", i.model); put("video", i.video)
             put("neutral", org.json.JSONArray(i.neutral))
         }.toString())
     }
@@ -143,15 +149,27 @@ private suspend fun card(context: Context, take: Take): TakeCard = Thumbs.cache.
     ?: Thumbs.loading.withPermit { withContext(Dispatchers.IO) { loadCard(context, take) } }
 
 /** Embedded preview or developed first frame, plus metadata. */
-private fun loadCard(context: Context, take: Take): TakeCard {
+internal fun loadCard(context: Context, take: Take): TakeCard {
     val uri = take.uri
     Thumbs.cache.get(uri.toString())?.let { return it }
     readDisk(context, take)?.let { return Thumbs.put(uri.toString(), it) }
-    val card = CrawClip.open(context, uri)?.use { clip ->
+    val card = if (take.isVideo) videoCard(context, uri) else CrawClip.open(context, uri)?.use { clip ->
         TakeCard(embeddedThumb(context, uri, clip) ?: renderThumb(clip), clip.info)
     } ?: TakeCard(null, null)
     writeDisk(context, take, card)
     return Thumbs.put(uri.toString(), card)
+}
+
+/** The first frame with its log taken out, as the editor shows it ungraded. */
+private fun videoCard(context: Context, uri: Uri): TakeCard {
+    val asset = runCatching { com.matthew.crs.project.ProjectMedia.importVideo(context, uri) }
+        .onFailure { android.util.Log.w("Gallery", "Cannot read video $uri", it) }.getOrNull() ?: return TakeCard(null, null)
+    val probe = com.matthew.crs.project.EncodedVideoSource.probe(context, uri, asset.name)
+    val info = ClipInfo(asset.width, asset.height, asset.frames, asset.fps, false, "", 0, 0.0,
+        if (asset.hasAudio) 48000 else 0, 2, 16, 0, false, bitDepth = probe.bits, video = probe.codec)
+    val picture = runCatching { com.matthew.crs.project.EncodedVideoSource(context, asset, proxy = true, proxyEdge = 640).use { it.picture(0) } }
+        .onFailure { android.util.Log.w("Gallery", "Cannot decode video $uri", it) }.getOrNull()
+    return TakeCard(picture, info)
 }
 
 fun formatDuration(seconds: Double): String {
@@ -221,7 +239,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
         val all = folders
         if (all.isEmpty()) { takes = null; return@LaunchedEffect }
         error = null
-        val results = withContext(Dispatchers.IO) { all.associateWith { runCatching { listTakes(context, it) } } }
+        val results = withContext(Dispatchers.IO) { all.associateWith { runCatching { listTakes(context, it, videos = true) } } }
         unavailable = results.filterValues { it.isFailure }.keys
         if (unavailable.size == all.size) { error = "This folder is unavailable. Choose the folder again to restore access."; return@LaunchedEffect }
         val list = results.values.flatMap { it.getOrDefault(emptyList()) }.distinctBy { it.uri }.sortedByDescending { it.modified }
@@ -246,7 +264,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     }
     val filtered by remember { derivedStateOf {
         options.arrange(takes.orEmpty().filter { it.name.contains(query, ignoreCase = true) }, { LibraryMarks.of(it.uri.toString()) },
-            { it.uri.toString() in edited }, { t -> infos[t.uri.toString()]?.let { i -> setOfNotNull(if (i.rgb) "Binned RGB" else "Bayer RAW", "With Audio".takeIf { _ -> i.hasAudio }) } },
+            { it.uri.toString() in edited }, { t -> infos[t.uri.toString()]?.let { i -> setOfNotNull(if (i.isVideo) VIDEO_TYPE else if (i.rgb) "Binned RGB" else "Bayer RAW", "With Audio".takeIf { _ -> i.hasAudio }) } },
             { it.name }, { it.modified }, { it.bytes }, { infos[it.uri.toString()]?.durationSeconds ?: -1.0 })
     } }
     @Composable fun Search(modifier: Modifier) {
@@ -351,14 +369,14 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                             Icon(Icons.Default.Movie, null, Modifier.padding(24.dp).size(48.dp), tint = MaterialTheme.colorScheme.primary)
                         }
                         Text("Start with a Capture", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 24.dp))
-                        Text("Open a .craw file or choose the folder with your captures.", fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        Text("Open a .craw, MP4 or MOV file, or choose the folder with your captures.", fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                         Button(onClick = { pickFolder.launch(null) }, modifier = Modifier.padding(top = 20.dp)) {
                             Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Choose Captures Folder")
                         }
                     }
                     takes == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    filtered.isEmpty() -> Text(if (options.filters > 0) "No captures match the filters" else if (query.isBlank()) "No .craw captures in this folder" else "No captures match “$query”",
+                    filtered.isEmpty() -> Text(if (options.filters > 0) "No captures match the filters" else if (query.isBlank()) "No .craw, MP4 or MOV files in this folder" else "No captures match “$query”",
                         Modifier.align(Alignment.Center).padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else -> LazyVerticalGrid(columns = GridCells.Adaptive(listOf(110.dp, if (landscape) 240.dp else 170.dp, 320.dp)[options.size]),
                         contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -380,7 +398,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     if (foldersSheet) FoldersSheet("Captures Folders", folders, unavailable, onAdd = { foldersSheet = false; pickFolder.launch(null) },
         onRemove = { folders = LibraryFolders.remove(context, PREFS, it); if (folders.isEmpty()) foldersSheet = false }, onDismiss = { foldersSheet = false })
     if (about) AboutSheet(onDismiss = { about = false })
-    if (sortSheet) GalleryOptionsSheet(options, GallerySort.entries, listOf("Bayer RAW", "Binned RGB", "With Audio"),
+    if (sortSheet) GalleryOptionsSheet(options, GallerySort.entries, listOf("Bayer RAW", "Binned RGB", VIDEO_TYPE, "With Audio"),
         onChange = { options = it; it.save(context, "takes") }, onDismiss = { sortSheet = false })
     if (resetSelected) ConfirmDialog("Reset Edits?", "The grades of ${selected.size} captures are removed. The recordings are not changed.", "Reset", { resetSelected = false }) {
         val keys = selected; selected = emptySet()
@@ -435,7 +453,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     infoFor?.let { take -> TakeInfoSheet(take, Thumbs.infos[take.uri.toString()], onDismiss = { infoFor = null }) }
     exportFor?.let { take ->
         com.matthew.crs.project.ExportPanel(prepare = {
-            singleTakeProject(context, take.uri, RapidGradeSnapshot((RapidGradeStore.load(context, take.uri.toString(), RapidDefaults.schema) ?: RapidDefaults.schema.defaults()).encode()))
+            singleTakeProject(context, take.uri, RapidGradeSnapshot((RapidGradeStore.load(context, take.uri.toString(), RapidDefaults.schema) ?: RapidDefaults.grade(take.isVideo)).encode()))
         }, onDismiss = { exportFor = null })
     }
     projectFor?.let { take ->
@@ -494,7 +512,7 @@ private fun TakeTile(take: Take, options: GalleryOptions, selected: Boolean, onL
             MarkBadge(LibraryMarks.of(take.uri.toString()), Modifier.align(Alignment.TopEnd).padding(6.dp))
             card?.info?.takeIf { options.size > 0 }?.let { i ->
                 Row(Modifier.align(Alignment.TopStart).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Badge(if (i.rgb) "RGB" else "RAW", accent = !i.rgb)
+                    if (i.isVideo) Badge(i.video, accent = true) else Badge(if (i.rgb) "RGB" else "RAW", accent = !i.rgb)
                     if (i.codecName.isNotEmpty()) Badge(i.codecName.uppercase())
                     if (i.hasAudio) Badge("♪")
                 }
@@ -503,7 +521,7 @@ private fun TakeTile(take: Take, options: GalleryOptions, selected: Boolean, onL
             }
         }
         if (options.details) Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text(take.name.removeSuffix(".craw"), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+            Text(com.matthew.crs.project.ProjectMedia.title(take.name), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
             val i = card?.info
             Text(
                 if (i == null) "%.1f GB".format(take.bytes / 1e9)

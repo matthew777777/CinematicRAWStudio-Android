@@ -21,6 +21,7 @@
 
 extern "C" size_t crs_rapidraw_parameter_size();
 extern "C" int32_t crs_rapidraw_set_output(uint8_t*, size_t, uint32_t);
+extern "C" int32_t crs_rapidraw_set_source_peak(uint8_t*, size_t, float);
 extern "C" intptr_t crs_rapidraw_prepare(const uint8_t*, size_t, double, double,
     uint32_t, uint32_t, float, float, uint32_t, float, uint32_t, int32_t, uint32_t, uint8_t*, size_t);
 extern "C" void* crs_rapidraw_renderer_new(uint32_t,uint32_t);
@@ -168,7 +169,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_matthew_crs_rapidraw_RapidHost_nativePrepare(JNIEnv* env, jclass, jbyteArray json,
     jdouble temperature, jdouble tint, jboolean raw, jboolean scene,
     jfloat dngBaseline, jfloat preservation, jboolean baselineEnabled, jfloat baseline,
-    jboolean compensate, jint tonemapper, jint outputMode, jint target) {
+    jboolean compensate, jint tonemapper, jint outputMode, jint target, jfloat sourcePeak) {
     if (!json) return nullptr;
     const auto length = env->GetArrayLength(json);
     std::vector<uint8_t> text(static_cast<size_t>(length));
@@ -178,7 +179,8 @@ Java_com_matthew_crs_rapidraw_RapidHost_nativePrepare(JNIEnv* env, jclass, jbyte
     const auto result = crs_rapidraw_prepare(text.data(), length,
         temperature, tint, raw, scene, dngBaseline, preservation,
         baselineEnabled, baseline, compensate, tonemapper, static_cast<uint32_t>(target), buffer.data(), buffer.size());
-    if (result < 0 || crs_rapidraw_set_output(buffer.data(), buffer.size(), static_cast<uint32_t>(outputMode)) != 0) {
+    if (result < 0 || crs_rapidraw_set_output(buffer.data(), buffer.size(), static_cast<uint32_t>(outputMode)) != 0 ||
+        crs_rapidraw_set_source_peak(buffer.data(), buffer.size(), sourcePeak) != 0) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "RapidRAW parameter preparation failed");
         return nullptr;
     }

@@ -7,8 +7,9 @@ import kotlin.math.roundToLong
 
 fun newId(): String = UUID.randomUUID().toString()
 enum class TrackKind { VIDEO, AUDIO }
-/** PHOTO: one RAW still of any camera, edited as a one-frame project. */
-enum class AssetKind { CRAW, AUDIO, PHOTO }
+/** PHOTO: one RAW still of any camera, edited as a one-frame project.
+ *  VIDEO: an MP4/MOV file (log or SDR), graded through the same engine. */
+enum class AssetKind { CRAW, AUDIO, PHOTO, VIDEO }
 
 data class FrameRate(val numerator: Int = 30, val denominator: Int = 1) {
     init { require(numerator in 1..240000 && denominator in 1..10000) }
@@ -36,7 +37,13 @@ data class SourceAsset(
     val durationUs: Long, val width: Int = 0, val height: Int = 0,
     val frames: Int = 0, val fps: Double = 0.0, val hasAudio: Boolean = false,
     val audioFile: String? = null, val rgb: Boolean = false,
+    /** VIDEO only: the log encoding to linearize with; null uses the file's own colour tags. */
+    val log: CameraLog? = null,
+    /** VIDEO only: coded-frame display rotation in degrees (width/height are already display-oriented). */
+    val rotation: Int = 0,
 )
+/** The grade a clip of this source starts with. */
+fun SourceAsset.untouched() = RapidGradeSnapshot(com.matthew.crs.rapidraw.RapidDefaults.grade(kind == AssetKind.VIDEO).encode())
 data class SequenceTrack(
     val id: String = newId(), val name: String, val kind: TrackKind,
     val muted: Boolean = false, val solo: Boolean = false, val gain: Float = 1f,
@@ -90,7 +97,7 @@ data class SequenceProject(
         }
         return this
     }
-    fun append(asset: SourceAsset, audioTrack: String? = null, atUs: Long? = null, grade: RapidGradeSnapshot = RapidGradeSnapshot()): SequenceProject {
+    fun append(asset: SourceAsset, audioTrack: String? = null, atUs: Long? = null, grade: RapidGradeSnapshot = asset.untouched()): SequenceProject {
         val allAssets = if (assets.any { it.id == asset.id }) assets else assets + asset
         val target = audioTrack?.let(::track) ?: tracks.first { it.kind == TrackKind.VIDEO }
         val start = atUs ?: clips.filter { it.trackId == target.id }.maxOfOrNull { it.endUs } ?: 0

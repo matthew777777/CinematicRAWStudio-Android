@@ -113,8 +113,8 @@ data class GalleryOptions(
 
 /** Which of [keys] have a grade that changes the picture. Blocking. */
 fun editedAmong(context: Context, keys: List<String>): Set<String> {
-    val untouched = RapidDefaults.schema.defaults().encode()
-    return keys.filterTo(HashSet()) { key -> runCatching { RapidGradeStore.load(context, key, RapidDefaults.schema) }.getOrNull()?.let { it.encode() != untouched } == true }
+    val untouched = listOf(true, false).map { RapidDefaults.grade(it).encode() }
+    return keys.filterTo(HashSet()) { key -> runCatching { RapidGradeStore.load(context, key, RapidDefaults.schema) }.getOrNull()?.let { it.encode() !in untouched } == true }
 }
 
 @Composable private fun Heading(text: String) = Text(text, Modifier.padding(top = 14.dp, bottom = 4.dp),

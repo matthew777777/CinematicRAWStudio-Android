@@ -136,6 +136,18 @@ pub unsafe extern "C" fn crs_rapidraw_set_output(output: *mut u8, length: usize,
     0
 }
 
+/// Brightest scene value of a video source (1 = SDR white), as upstream's
+/// `AsShot::source_peak`: the SDR roll-off keeps highlights up to it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crs_rapidraw_set_source_peak(output: *mut u8, length: usize, peak: f32) -> i32 {
+    if output.is_null() || length != std::mem::size_of::<AllAdjustments>() || !peak.is_finite() || peak < 1.0 { return -1; }
+    let bytes=unsafe { std::slice::from_raw_parts_mut(output,length) };
+    let mut block=bytemuck::pod_read_unaligned::<AllAdjustments>(bytes);
+    block.global.source_peak = peak;
+    bytes.copy_from_slice(bytemuck::bytes_of(&block));
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +165,13 @@ mod tests {
         assert!((hdr.global.hdr_headroom - HLG_PEAK_NITS / hdr::REFERENCE_WHITE_NITS).abs() < 1e-3);
         // The BT.709 transfer of the Rec.2020 output (x = 0.45 power) instead of sRGB's.
         assert!((hdr.global.output_transfer[0] - 0.45).abs() < 1e-6, "{:?}", hdr.global.output_transfer);
+    }
+    #[test] fn source_peak_is_set_and_validated() {
+        let mut bytes = bytemuck::bytes_of(&run(&defaults())).to_vec();
+        let mut set = |peak: f32| unsafe { crs_rapidraw_set_source_peak(bytes.as_mut_ptr(), bytes.len(), peak) };
+        assert_eq!(set(f32::NAN), -1);
+        assert_eq!(set(16.0), 0);
+        assert_eq!(bytemuck::pod_read_unaligned::<AllAdjustments>(&bytes).global.source_peak, 16.0);
     }
     #[test] fn upstream_exposure_units_and_bypass_are_preserved() {
         let mut v = defaults(); v["exposure"] = 2.0.into();

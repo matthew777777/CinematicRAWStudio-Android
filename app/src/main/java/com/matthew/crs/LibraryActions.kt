@@ -25,9 +25,9 @@ import kotlinx.coroutines.withContext
 
 /** A one-take project at the take's own size and rate, graded with [grade] (Library and editor export). */
 fun singleTakeProject(context: Context, uri: Uri, grade: RapidGradeSnapshot): SequenceProject {
-    val asset = ProjectMedia.importRaw(context, uri)
+    val asset = ProjectMedia.importFootage(context, uri)
     val (pw, ph) = projectSizeFor(asset.width, asset.height)
-    val project = SequenceProject(name = asset.name.removeSuffix(".craw"), rate = FrameRate.fromFps(asset.fps),
+    val project = SequenceProject(name = ProjectMedia.title(asset.name), rate = FrameRate.fromFps(asset.fps),
         width = pw, height = ph).append(asset)
     return project.copy(clips = project.clips.map { c ->
         if (project.track(c.trackId).kind == TrackKind.VIDEO) c.copy(grade = grade) else c
@@ -41,25 +41,27 @@ fun TakeInfoSheet(take: Take, info: ClipInfo?, onDismiss: () -> Unit) {
     val context = LocalContext.current
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
-            Text(take.name.removeSuffix(".craw"), style = MaterialTheme.typography.titleMedium)
+            Text(ProjectMedia.title(take.name), style = MaterialTheme.typography.titleMedium)
             Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(take.modified)), fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             if (info == null) { Text("Reading capture…", color = MaterialTheme.colorScheme.onSurfaceVariant); return@Column }
             SheetGroup("PICTURE")
             SheetRow("Resolution", "${info.width} × ${info.height}${if (info.rgb) " (binned RGB)" else ""}")
-            if (info.bitDepth > 0) SheetRow("Bit Depth", "${info.bitDepth}-bit${if (info.rgb) "" else " Bayer"}")
+            if (info.bitDepth > 0) SheetRow("Bit Depth", "${info.bitDepth}-bit${if (info.rgb || info.isVideo) "" else " Bayer"}")
+            if (info.isVideo) SheetRow("Codec", info.video)
             if (info.codecName.isNotEmpty()) SheetRow("Codec", "CRAW ${info.codecName}")
             SheetRow("Frame Rate", "%.3f".format(info.fps).trimEnd('0').trimEnd('.') + " fps")
             SheetRow("Duration", "${formatDuration(info.durationSeconds)} · ${info.frames} frames")
-            SheetGroup("CAPTURE")
+            if (info.isVideo) SheetRow("Source Color", produceState("", take) { value = withContext(Dispatchers.IO) { SourceColor.load(context, take.uri) }?.title ?: "Standard (Not Log)" }.value)
+            else SheetGroup("CAPTURE")
             val camera = listOf(info.make, info.model).filter { it.isNotBlank() && it != "Unknown" }.joinToString(" ")
-            SheetRow("Camera", camera.ifEmpty { info.camera })
+            if (!info.isVideo) SheetRow("Camera", camera.ifEmpty { info.camera })
             if (info.iso > 0) SheetRow("ISO", "${info.iso}")
             if (info.exposureSeconds > 0) SheetRow("Shutter", shutter(info.exposureSeconds))
             if (info.neutral.size == 3) SheetRow("As-Shot Neutral", info.neutral.joinToString { "%.4f".format(it) })
             SheetGroup("AUDIO")
-            SheetRow("Audio", if (info.hasAudio) "${info.audioRate / 1000.0} kHz · ${info.audioBits}-bit · ${if (info.audioChannels == 1) "mono" else "${info.audioChannels} ch"}" else "None")
+            SheetRow("Audio", if (info.isVideo) (if (info.hasAudio) "Yes" else "None") else if (info.hasAudio) "${info.audioRate / 1000.0} kHz · ${info.audioBits}-bit · ${if (info.audioChannels == 1) "mono" else "${info.audioChannels} ch"}" else "None")
             SheetGroup("FILE")
             SheetRow("Size", "%.2f GB".format(take.bytes / 1e9))
             if (info.recovered) SheetRow("State", "Recovered (recording was interrupted)")
@@ -91,7 +93,7 @@ fun TakeActionsSheet(take: Take, onDismiss: () -> Unit, onEdit: () -> Unit, onIn
     onExportDng: () -> Unit, onCompact: () -> Unit, onAddToProject: () -> Unit, onDelete: () -> Unit, onSelect: () -> Unit, onPaste: (() -> Unit)? = null, onPreset: (() -> Unit)? = null) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(bottom = 24.dp)) {
-            Text(take.name.removeSuffix(".craw"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            Text(ProjectMedia.title(take.name), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             MarkEditor(listOf(take.uri.toString()))
             SheetAction(Icons.Default.Tune, "Edit", onEdit)
             SheetAction(Icons.Default.CheckCircle, "Select", onSelect)
@@ -99,8 +101,10 @@ fun TakeActionsSheet(take: Take, onDismiss: () -> Unit, onEdit: () -> Unit, onIn
             if (onPreset != null) SheetAction(Icons.Default.AutoAwesome, "Apply Preset", onPreset)
             SheetAction(Icons.Default.VideoLibrary, "Add to Project", onAddToProject)
             SheetAction(Icons.Default.FileUpload, "Export Video", onExport)
-            SheetAction(Icons.Default.Folder, "Export CinemaDNG", onExportDng)
-            SheetAction(Icons.Default.Archive, "Convert to CRAW Dense", onCompact)
+            if (!take.isVideo) {
+                SheetAction(Icons.Default.Folder, "Export CinemaDNG", onExportDng)
+                SheetAction(Icons.Default.Archive, "Convert to CRAW Dense", onCompact)
+            }
             SheetAction(Icons.Default.Info, "Info", onInfo)
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             SheetAction(Icons.Default.DeleteOutline, "Delete Capture", onDelete, danger = true)
@@ -131,9 +135,9 @@ fun AddToProjectDialog(take: Take, onDismiss: () -> Unit, onAdded: (String) -> U
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val grade = RapidGradeSnapshot((RapidGradeStore.load(context, take.uri.toString(), RapidDefaults.schema) ?: RapidDefaults.schema.defaults()).encode())
-                    val asset = ProjectMedia.importRaw(context, take.uri)
-                    val project = (target ?: SequenceProject(name = take.name.removeSuffix(".craw"), rate = FrameRate.fromFps(asset.fps)))
+                    val grade = RapidGradeSnapshot((RapidGradeStore.load(context, take.uri.toString(), RapidDefaults.schema) ?: RapidDefaults.grade(take.isVideo)).encode())
+                    val asset = ProjectMedia.importFootage(context, take.uri)
+                    val project = (target ?: SequenceProject(name = ProjectMedia.title(take.name), rate = FrameRate.fromFps(asset.fps)))
                         .append(asset, grade = grade)
                     ProjectStore.save(context, project)
                     project.id

@@ -39,6 +39,7 @@ object ProjectStore {
             put("durationUs", a.durationUs); put("width", a.width); put("height", a.height)
             put("frames", a.frames); put("fps", a.fps); put("hasAudio", a.hasAudio)
             put("audioFile", a.audioFile ?: JSONObject.NULL); put("rgb", a.rgb)
+            put("log", a.log?.name ?: JSONObject.NULL); put("rotation", a.rotation)
         } }))
         put("tracks", JSONArray(p.tracks.map { t -> JSONObject().apply {
             put("id", t.id); put("name", t.name); put("kind", t.kind.name)
@@ -65,7 +66,9 @@ object ProjectStore {
                 name = a.getString("name"), kind = AssetKind.valueOf(a.getString("kind")),
                 durationUs = a.getLong("durationUs"), width = a.getInt("width"), height = a.getInt("height"),
                 frames = a.getInt("frames"), fps = a.getDouble("fps"), hasAudio = a.getBoolean("hasAudio"),
-                audioFile = if (a.isNull("audioFile")) null else a.getString("audioFile"), rgb = a.optBoolean("rgb")) },
+                audioFile = if (a.isNull("audioFile")) null else a.getString("audioFile"), rgb = a.optBoolean("rgb"),
+                log = if (a.isNull("log")) null else runCatching { CameraLog.valueOf(a.getString("log")) }.getOrNull(),
+                rotation = a.optInt("rotation")) },
             tracks = rows("tracks") { t -> SequenceTrack(id = t.getString("id"), name = t.getString("name"),
                 kind = TrackKind.valueOf(t.getString("kind")), muted = t.getBoolean("muted"),
                 solo = t.getBoolean("solo"), gain = t.getDouble("gain").toFloat()) },

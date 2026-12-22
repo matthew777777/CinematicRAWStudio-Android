@@ -26,6 +26,23 @@ Captures imported from the library carry their existing saved grade into the pro
 Sources are referenced by persisted document URIs; Relink source replaces a
 missing source while keeping the clip's edit decisions, provided its range fits.
 
+MP4/MOV videos can be added with **Add Video**, or opened on their own
+from the Library. Android's media codec decodes them, and
+the engine grades them as RapidRAW does its video: **Source Color** (above the
+single-clip editor's tabs and in the clip inspector) picks the log profile, whose
+inverse curve and gamut are those of RapidRAW 1.7.3. **Standard** uses the file's
+own SDR, HLG or PQ tags. Sony and DJI files that name their log profile are
+recognized on import. The choice is remembered per file and kept when relinking.
+
+- What can be opened depends on the phone's decoders, whatever level the file declares: ProRes and most 4:2:2 files
+  need converting to 4:2:0 HEVC or H.264 first.
+- 10-bit files keep 10 bits when the decoder offers P010 output.
+- The first two channels of the first supported audio track are used, PCM included. Android does not
+  read 24-bit PCM in some MOV files (tag `in24`); such a video opens without sound.
+- A video starts with RapidRAW's own tone mapping, which leaves SDR unchanged; RAW starts with AgX.
+- The Library lists the MP4 and MOV files of the captures folders too, with thumbnails
+  that already have the log profile applied. CinemaDNG and CRAW Dense are for CRAW only.
+
 ## Preview and video export
 
 `SequenceSchedule` resolves source frames and active audio spans. The monitor

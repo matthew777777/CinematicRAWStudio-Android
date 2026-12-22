@@ -99,10 +99,10 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                 val assets = withContext(Dispatchers.IO) {
                     uris.map { uri ->
                         runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                        if (audio) ProjectMedia.importAudio(context, uri) else ProjectMedia.importRaw(context, uri)
+                        if (audio) ProjectMedia.importAudio(context, uri) else ProjectMedia.importFootage(context, uri)
                     }
                 }
-                val grades = withContext(Dispatchers.IO) { assets.associate { it.id to RapidGradeSnapshot((RapidGradeStore.load(context, it.uri, RapidDefaults.schema) ?: RapidDefaults.schema.defaults()).encode()) } }
+                val grades = withContext(Dispatchers.IO) { assets.associate { it.id to RapidGradeSnapshot((RapidGradeStore.load(context, it.uri, RapidDefaults.schema) ?: RapidDefaults.grade(it.kind == AssetKind.VIDEO)).encode()) } }
                 s.edit { original -> assets.fold(original) { project, asset -> project.append(asset, if (audio) audioTarget else null, grade = grades.getValue(asset.id)) } }
                 s.selectedId = s.project.clips.lastOrNull { if (audio) it.trackId == audioTarget else s.project.track(it.trackId).kind == TrackKind.VIDEO }?.id
                 inspect = true
@@ -120,7 +120,11 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
             scope.launch {
                 try {
                     runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                    val replacement = withContext(Dispatchers.IO) { if (old.kind == AssetKind.CRAW) ProjectMedia.importRaw(context, uri) else ProjectMedia.importAudio(context, uri) }
+                    val replacement = withContext(Dispatchers.IO) { when (old.kind) {
+                        AssetKind.CRAW -> ProjectMedia.importRaw(context, uri)
+                        AssetKind.VIDEO -> ProjectMedia.importVideo(context, uri).copy(log = old.log)
+                        else -> ProjectMedia.importAudio(context, uri)
+                    } }
                     s.edit { project -> project.copy(assets = project.assets.filterNot { it.id == old.id } + replacement,
                         clips = project.clips.map { if (it.assetId == old.id) it.copy(assetId = replacement.id) else it }) }
                 } catch (cancelled: CancellationException) { throw cancelled }
@@ -221,13 +225,13 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                         if (graded != null) CompareButton(grading, Modifier.size(32.dp))
                         Text(timecode((p.frameCount - 1).coerceAtLeast(0).toInt(), p.rate.fps), fontSize = 10.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
                         if (landscape) {
-                            IconButton(onClick = { library = true }, enabled = !s.importing && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Add, "Captures", Modifier.size(18.dp)) }
+                            IconButton(onClick = { library = true }, enabled = !s.importing && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Add, "Add Video", Modifier.size(18.dp)) }
                             IconButton(onClick = { addAudio.launch(arrayOf("audio/*")) }, enabled = !s.importing && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.AudioFile, "Audio", Modifier.size(18.dp)) }
                             IconButton(onClick = { selected?.let { c -> s.edit { it.split(c.id, p.rate.time(s.player.index)) } } }, enabled = selected != null && !ExportQueue.running, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.ContentCut, "Split at Playhead", Modifier.size(18.dp)) }
                         }
                     }
                     if (!landscape) Row(Modifier.fillMaxWidth().height(36.dp).background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { library = true }, enabled = !s.importing && !ExportQueue.running) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Text("Captures", fontSize = 11.sp) }
+                        TextButton(onClick = { library = true }, enabled = !s.importing && !ExportQueue.running) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Text("Add Video", fontSize = 11.sp) }
                         TextButton(onClick = { addAudio.launch(arrayOf("audio/*")) }, enabled = !s.importing && !ExportQueue.running) { Icon(Icons.Default.AudioFile, null, Modifier.size(16.dp)); Text("Audio", fontSize = 11.sp) }
                         var chooseTrack by remember { mutableStateOf(false) }
                         Box {
@@ -278,7 +282,7 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
         }
     }
     }
-    if (library) LibraryTakesDialog(onDismiss = { library = false }, onPick = { library = false; import(it, false) }, onBrowse = { library = false; addVideo.launch(arrayOf("*/*")) })
+    if (library) LibraryTakesDialog(onDismiss = { library = false }, onPick = { library = false; import(it, false) }, onBrowse = { library = false; addVideo.launch(arrayOf("*/*")) }, videos = true)
     if (export) ExportPanel(prepare = { s.project }, beforeStart = { s.player.pause() }, onDismiss = { export = false })
     s.error?.let { message -> AlertDialog(onDismissRequest = { s.error = null }, title = { Text("Project") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { s.error = null }) { Text("OK") } }) }
     if (rename) AlertDialog(onDismissRequest = { rename = false }, title = { Text("Project Name") }, text = { OutlinedTextField(title, { title = it }, singleLine = true) },
@@ -289,6 +293,7 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
 @Composable
 private fun ClipInspector(s: ProjectSession, tools: GradeTools, setGrade: (String, RapidRawGrade) -> Unit, relink: (SourceAsset) -> Unit, modifier: Modifier,
     expanded: Boolean = false, onExpand: ((Boolean) -> Unit)? = null) {
+    val context = LocalContext.current
     val c = s.selected ?: return
     val p = s.project; val asset = p.asset(c.assetId); val audio = p.track(c.trackId).kind == TrackKind.AUDIO
     var grade by s::inspectorGrade
@@ -319,6 +324,14 @@ private fun ClipInspector(s: ProjectSession, tools: GradeTools, setGrade: (Strin
         } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
             Text(asset.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text("${p.track(c.trackId).name} · ${if (c.linkId == null) "Unlinked" else "Linked camera audio"}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (asset.kind == AssetKind.VIDEO) {
+                SourceColorPicker(asset.log, enabled = !ExportQueue.running) { log ->
+                    SourceColor.save(context, asset.uri, log)
+                    s.edit { project -> project.copy(assets = project.assets.map { if (it.id == asset.id) it.copy(log = log) else it }) }
+                }
+                Text("The log profile the camera recorded. Standard uses the file's own SDR or HDR color.",
+                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             var sourceIn by remember(c.id, c.inUs) { mutableStateOf(p.rate.frame(c.inUs).toString()) }
             var sourceOut by remember(c.id, c.inUs, c.durationUs) { mutableStateOf(p.rate.frame(c.inUs + c.durationUs).toString()) }
             var position by remember(c.id, c.startUs) { mutableStateOf(p.rate.frame(c.startUs).toString()) }
@@ -350,19 +363,21 @@ private fun ClipInspector(s: ProjectSession, tools: GradeTools, setGrade: (Strin
     }
     if (resetGrade) AlertDialog(onDismissRequest = { resetGrade = false }, title = { Text("Reset Clip Adjustments?") },
         text = { Text("Restore this clip’s original settings. You can undo this change.") },
-        confirmButton = { TextButton(onClick = { s.edit { project -> project.copy(clips = project.clips.map { if (it.id == c.id) it.copy(grade = RapidGradeSnapshot(), legacyGrade = null) else it }) }; resetGrade = false }) { Text("Reset") } },
+        confirmButton = { TextButton(onClick = { s.edit { project -> project.copy(clips = project.clips.map { if (it.id == c.id) it.copy(grade = project.asset(it.assetId).untouched(), legacyGrade = null) else it }) }; resetGrade = false }) { Text("Reset") } },
         dismissButton = { TextButton(onClick = { resetGrade = false }) { Text("Cancel") } })
 
 }
 
 @Composable
-internal fun LibraryTakesDialog(onDismiss: () -> Unit, onPick: (List<Uri>) -> Unit, onBrowse: () -> Unit, title: String = "Add RAW Captures", action: String = "Add") {
+internal fun LibraryTakesDialog(onDismiss: () -> Unit, onPick: (List<Uri>) -> Unit, onBrowse: () -> Unit, title: String = "Add Video", action: String = "Add",
+    /** MP4/MOV files besides CRAW captures. */
+    videos: Boolean = false) {
     val context = LocalContext.current
     var takes by remember { mutableStateOf<List<Take>?>(null) }
     val selected = remember { mutableStateListOf<String>() }
     LaunchedEffect(Unit) {
         takes = withContext(Dispatchers.IO) {
-            com.matthew.crs.LibraryFolders.list(context, "gallery").flatMap { runCatching { listTakes(context, it) }.getOrDefault(emptyList()) }.distinctBy { it.uri }.sortedByDescending { it.modified }
+            com.matthew.crs.LibraryFolders.list(context, "gallery").flatMap { runCatching { listTakes(context, it, videos) }.getOrDefault(emptyList()) }.distinctBy { it.uri }.sortedByDescending { it.modified }
         }
     }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
@@ -370,7 +385,7 @@ internal fun LibraryTakesDialog(onDismiss: () -> Unit, onPick: (List<Uri>) -> Un
             TextButton(onClick = onBrowse) { Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)); Text("Browse Files") }
             val list = takes
             if (list == null) CircularProgressIndicator()
-            else if (list.isEmpty()) Text("Choose .craw files with Browse Files.")
+            else if (list.isEmpty()) Text(if (videos) "Choose .craw, MP4 or MOV files with Browse Files." else "Choose .craw files with Browse Files.")
             else Column(Modifier.verticalScroll(rememberScrollState())) { list.forEach { take ->
                 Row(Modifier.fillMaxWidth().clickable { if (!selected.remove(take.uri.toString())) selected.add(take.uri.toString()) }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(selected.contains(take.uri.toString()), null)

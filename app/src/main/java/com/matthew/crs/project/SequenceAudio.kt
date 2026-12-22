@@ -75,6 +75,42 @@ class WavPcm(file: File) : AutoCloseable {
     override fun close() { input.close() }
 }
 
+/** Interleaved PCM of any channel count as little-endian 16-bit mono or stereo (the first two channels). */
+internal object PcmSamples {
+    private fun bytes(encoding: Int) = when (encoding) {
+        AudioFormat.ENCODING_PCM_8BIT -> 1
+        AudioFormat.ENCODING_PCM_16BIT -> 2
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+        AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 4
+        else -> error("Unsupported PCM audio format ($encoding)")
+    }
+    private fun sample(b: ByteBuffer, at: Int, encoding: Int): Int = when (encoding) {
+        AudioFormat.ENCODING_PCM_8BIT -> ((b.get(at).toInt() and 255) - 128) shl 8
+        AudioFormat.ENCODING_PCM_16BIT -> b.getShort(at).toInt()
+        // The two most significant bytes.
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> b.getShort(if (b.order() == ByteOrder.BIG_ENDIAN) at else at + 1).toInt()
+        AudioFormat.ENCODING_PCM_32BIT -> b.getInt(at) shr 16
+        else -> b.getFloat(at).let { if (it.isFinite()) (it.coerceIn(-1f, 1f) * 32767).toInt() else 0 }
+    }
+    fun toStereo16(buffer: ByteBuffer, channels: Int, encoding: Int): ByteArray {
+        require(channels >= 1) { "Audio has no channels" }
+        val size = bytes(encoding); val kept = minOf(channels, 2); val frames = buffer.remaining() / (size * channels); val start = buffer.position()
+        val out = ByteBuffer.allocate(frames * kept * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (n in 0 until frames) for (c in 0 until kept) out.putShort(sample(buffer, start + (n * channels + c) * size, encoding).toShort())
+        return out.array()
+    }
+    /** Sound changes little between samples; in the wrong byte order it is noise. Null for silence. */
+    fun looksBigEndian(buffer: ByteBuffer, channels: Int, encoding: Int): Boolean? {
+        fun roughness(order: ByteOrder): Long {
+            val pcm = ByteBuffer.wrap(toStereo16(buffer.duplicate().order(order), channels, encoding)).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            val kept = minOf(channels, 2)
+            return (kept until pcm.limit()).sumOf { kotlin.math.abs(pcm[it].toLong() - pcm[it - kept]) }
+        }
+        val big = roughness(ByteOrder.BIG_ENDIAN); val little = roughness(ByteOrder.LITTLE_ENDIAN)
+        return if (big == little) null else big < little
+    }
+}
+
 object AudioImport {
     fun decode(context: Context, uri: Uri, destination: File) {
         destination.parentFile!!.mkdirs()
@@ -91,19 +127,52 @@ object AudioImport {
             check(temp.renameTo(destination)) { "Cannot store imported audio" }
         } finally { temp.delete() }
     }
+    /** The first audio track that can be imported: uncompressed, or with a decoder on this phone. */
+    fun track(extractor: MediaExtractor): Int? {
+        val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        return (0 until extractor.trackCount).firstOrNull {
+            val format = extractor.getTrackFormat(it); val mime = format.getString(MediaFormat.KEY_MIME)
+            mime?.startsWith("audio/") == true && (mime == RAW || codecs.findDecoderForFormat(format) != null)
+        }
+    }
+    private const val RAW = "audio/raw"
     private fun decodeCompressed(context: Context, uri: Uri, file: File) {
         val extractor = MediaExtractor()
-        var codec: MediaCodec? = null
         try {
             extractor.setDataSource(context, uri, null)
-            val track = (0 until extractor.trackCount).firstOrNull {
-                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: error("This file has no supported audio track")
+            val track = track(extractor) ?: error("This file has no supported audio track")
             extractor.selectTrack(track)
             val format = extractor.getTrackFormat(track)
-            val mime = format.getString(MediaFormat.KEY_MIME)!!
-            require(mime != "audio/raw") { "Import uncompressed audio as a PCM WAV file" }
-            val decoder = MediaCodec.createDecoderByType(mime); codec = decoder
+            RandomAccessFile(file, "rw").use { output ->
+                output.setLength(0); output.write(ByteArray(44))
+                val (rate, channels) = if (format.getString(MediaFormat.KEY_MIME) == RAW) copyRaw(extractor, format, output) else decodeTrack(extractor, format, output)
+                require(output.length() > 44) { "Audio file is empty" }
+                writeWavHeader(output, rate, minOf(channels, 2), output.length() - 44)
+            }
+        } finally { extractor.release() }
+    }
+    private fun MediaFormat.int(key: String, fallback: Int) = if (containsKey(key)) getInteger(key) else fallback
+    /** Camera MOV and MP4 files often carry PCM, which needs no decoder. */
+    private fun copyRaw(extractor: MediaExtractor, format: MediaFormat, output: RandomAccessFile): Pair<Int, Int> {
+        val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        val encoding = format.int(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+        val buffer = ByteBuffer.allocateDirect(maxOf(format.int(MediaFormat.KEY_MAX_INPUT_SIZE, 0), 1 shl 20))
+        // Some Android versions swap big-endian samples themselves and some do not: look at the sound.
+        var swapped: Boolean? = if (format.int("pcm-big-endian", 0) == 1) null else false
+        while (true) {
+            buffer.clear()
+            val count = extractor.readSampleData(buffer, 0)
+            if (count < 0) break
+            buffer.position(0); buffer.limit(count)
+            if (swapped == null) swapped = PcmSamples.looksBigEndian(buffer, channels, encoding)
+            output.write(PcmSamples.toStereo16(buffer.order(if (swapped == true) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN), channels, encoding))
+            extractor.advance()
+        }
+        return format.getInteger(MediaFormat.KEY_SAMPLE_RATE) to channels
+    }
+    private fun decodeTrack(extractor: MediaExtractor, format: MediaFormat, output: RandomAccessFile): Pair<Int, Int> {
+        val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+        try {
             decoder.configure(format, null, null, 0); decoder.start()
             var inputDone = false; var outputDone = false
             var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -111,51 +180,35 @@ object AudioImport {
             var encoding = AudioFormat.ENCODING_PCM_16BIT
             val info = MediaCodec.BufferInfo()
             var lastProgress = android.os.SystemClock.elapsedRealtime()
-            RandomAccessFile(file, "rw").use { output ->
-                output.setLength(0); output.write(ByteArray(44))
-                while (!outputDone) {
-                    check(android.os.SystemClock.elapsedRealtime() - lastProgress < 30000) { "Audio decoder stopped responding" }
-                    if (!inputDone) {
-                        val slot = decoder.dequeueInputBuffer(10000)
-                        if (slot >= 0) {
-                            val buffer = decoder.getInputBuffer(slot)!!; buffer.clear()
-                            val count = extractor.readSampleData(buffer, 0)
-                            if (count < 0) { decoder.queueInputBuffer(slot, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
-                            else { decoder.queueInputBuffer(slot, 0, count, extractor.sampleTime.coerceAtLeast(0), 0); extractor.advance() }
-                            lastProgress = android.os.SystemClock.elapsedRealtime()
-                        }
-                    }
-                    val slot = decoder.dequeueOutputBuffer(info, 10000)
-                    if (slot == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        val f = decoder.outputFormat
-                        rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                        encoding = if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) f.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
-                        require(channels in 1..2) { "Use mono or stereo audio" }
-                    } else if (slot >= 0) {
-                        try {
-                            val buffer = decoder.getOutputBuffer(slot)!!.order(ByteOrder.LITTLE_ENDIAN)
-                            buffer.position(info.offset); buffer.limit(info.offset + info.size)
-                            when (encoding) {
-                                AudioFormat.ENCODING_PCM_16BIT -> {
-                                    val bytes = ByteArray(buffer.remaining()); buffer.get(bytes); output.write(bytes)
-                                }
-                                AudioFormat.ENCODING_PCM_FLOAT -> {
-                                    while (buffer.remaining() >= 4) {
-                                        val value = buffer.float.let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f }
-                                        output.writeShort(java.lang.Short.reverseBytes((value * 32767).toInt().toShort()).toInt())
-                                    }
-                                }
-                                else -> error("Unsupported decoded PCM format")
-                            }
-                            outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                            lastProgress = android.os.SystemClock.elapsedRealtime()
-                        } finally { decoder.releaseOutputBuffer(slot, false) }
+            while (!outputDone) {
+                check(android.os.SystemClock.elapsedRealtime() - lastProgress < 30000) { "Audio decoder stopped responding" }
+                if (!inputDone) {
+                    val slot = decoder.dequeueInputBuffer(10000)
+                    if (slot >= 0) {
+                        val buffer = decoder.getInputBuffer(slot)!!; buffer.clear()
+                        val count = extractor.readSampleData(buffer, 0)
+                        if (count < 0) { decoder.queueInputBuffer(slot, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
+                        else { decoder.queueInputBuffer(slot, 0, count, extractor.sampleTime.coerceAtLeast(0), 0); extractor.advance() }
+                        lastProgress = android.os.SystemClock.elapsedRealtime()
                     }
                 }
-                require(output.length() > 44) { "Audio file is empty" }
-                writeWavHeader(output, rate, channels, output.length() - 44)
+                val slot = decoder.dequeueOutputBuffer(info, 10000)
+                if (slot == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val f = decoder.outputFormat
+                    rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    encoding = f.int(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                } else if (slot >= 0) {
+                    try {
+                        val buffer = decoder.getOutputBuffer(slot)!!.order(ByteOrder.LITTLE_ENDIAN)
+                        buffer.position(info.offset); buffer.limit(info.offset + info.size)
+                        output.write(PcmSamples.toStereo16(buffer, channels, encoding))
+                        outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        lastProgress = android.os.SystemClock.elapsedRealtime()
+                    } finally { decoder.releaseOutputBuffer(slot, false) }
+                }
             }
-        } finally { codec?.let { runCatching { it.stop() }; it.release() }; extractor.release() }
+            return rate to channels
+        } finally { runCatching { decoder.stop() }; decoder.release() }
     }
     fun writeWavHeader(file: RandomAccessFile, rate: Int, channels: Int, size: Long) {
         require(size <= 0xffffffffL - 36) { "Audio is too long for WAV" }

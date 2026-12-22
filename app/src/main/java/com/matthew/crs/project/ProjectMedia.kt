@@ -56,6 +56,24 @@ object ProjectMedia {
         return SourceAsset(uri = uri.toString(), name = name(context, uri), kind = AssetKind.PHOTO,
             durationUs = 1_000_000, width = info.width, height = info.height, frames = 1, fps = 1.0)
     }
+    /** An MP4/MOV video (log, SDR or HDR) as a timeline source; its log encoding can be changed in the editors. */
+    fun importVideo(context: Context, uri: Uri): SourceAsset {
+        val name = name(context, uri)
+        val probe = EncodedVideoSource.probe(context, uri, name)
+        return SourceAsset(uri = uri.toString(), name = name, kind = AssetKind.VIDEO,
+            durationUs = probe.durationUs, width = probe.width, height = probe.height,
+            frames = probe.frames, fps = probe.fps, hasAudio = probe.hasAudio,
+            log = SourceColor.load(context, uri), rotation = probe.rotation)
+    }
+    private val VIDEO_NAMES = setOf("mp4", "mov", "m4v", "mkv", "webm")
+    fun isVideoName(name: String) = name.substringAfterLast('.', "").lowercase() in VIDEO_NAMES
+    /** Whether [uri] should be imported as video rather than a CRAW capture. */
+    fun isVideo(context: Context, uri: Uri): Boolean =
+        context.contentResolver.getType(uri)?.startsWith("video/") == true || isVideoName(name(context, uri))
+    /** A CRAW capture or an MP4/MOV video. */
+    fun importFootage(context: Context, uri: Uri): SourceAsset = if (isVideo(context, uri)) importVideo(context, uri) else importRaw(context, uri)
+    /** A file's name without its footage extension. */
+    fun title(name: String) = if (isVideoName(name)) name.substringBeforeLast('.') else name.removeSuffix(".craw")
     fun importAudio(context: Context, uri: Uri): SourceAsset {
         val asset = SourceAsset(uri = uri.toString(), name = name(context, uri), kind = AssetKind.AUDIO,
             durationUs = 1, hasAudio = true)
@@ -66,7 +84,7 @@ object ProjectMedia {
     fun ensureAudio(context: Context, asset: SourceAsset): File {
         val file = audioFile(context, asset)
         if (file.exists()) return file
-        if (asset.kind == AssetKind.AUDIO) AudioImport.decode(context, Uri.parse(asset.uri), file)
+        if (asset.kind == AssetKind.AUDIO || asset.kind == AssetKind.VIDEO) AudioImport.decode(context, Uri.parse(asset.uri), file)
         else CrawClip.open(context, Uri.parse(asset.uri))?.use { clip ->
             file.parentFile!!.mkdirs()
             val temp = File(file.path + ".part")
@@ -230,6 +248,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     private fun prepare(sample: VideoSample) {
         check(sample.clip.legacyGrade == null) { "${sample.asset.name} has a legacy grade. Reset its grade to render with RapidRAW." }
         if (sample.asset.kind == AssetKind.PHOTO) { preparePhoto(sample.asset); return }
+        if (sample.asset.kind == AssetKind.VIDEO) { prepareEncodedVideo(sample); return }
         if (assetId != sample.asset.id) {
             closeSource()
             val opened = com.matthew.crs.rapidraw.RapidFrameSource.open(context, Uri.parse(sample.asset.uri), proxy)
@@ -243,6 +262,25 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             }
         }
         metadata = PipelineTiming.measure("preview.decode_upload") { source!!.upload(sample.sourceFrame, compute!!) }
+    }
+    private var encodedSource: EncodedVideoSource? = null
+    private var encodedLog: CameraLog? = null
+    /** Decodes and linearizes the video frame; reopens when the asset or its log encoding changes. */
+    private fun prepareEncodedVideo(sample: VideoSample) {
+        val asset = sample.asset
+        if (assetId != asset.id || encodedLog != asset.log) {
+            closeSource()
+            val opened = EncodedVideoSource(context, asset, proxy)
+            encodedSource = opened; encodedLog = asset.log
+            val created = com.matthew.crs.rapidraw.RapidComputeSession(opened.width, opened.height)
+            compute = created
+            assetId = asset.id
+            pendingSurface?.let { pending ->
+                surfaceAttached = runCatching { created.attachSurface(pending) }.getOrDefault(false)
+                if (surfaceAttached) surfaceSize?.let { created.setSurfaceSize(it.first, it.second) }
+            }
+        }
+        metadata = PipelineTiming.measure("preview.decode_upload") { encodedSource!!.upload(sample.sourceFrame, compute!!) }
     }
     /** Develops a photo once; the RAW data is released as soon as the GPU has the picture. */
     private fun preparePhoto(asset: SourceAsset) {
@@ -287,7 +325,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         if (sample == null) { Canvas(out).drawColor(Color.BLACK); return publish(out) }
         val geometry = geometry(sample, view.framing)
         check(sample.clip.legacyGrade == null) { "Reset this clip's legacy grade before rendering" }
-        val key = "${sample.asset.uri}:${sample.sourceFrame}:${gradeHash(sample.clip.grade.encoded)}:$view"
+        val key = "${sample.asset.uri}:${sample.sourceFrame}:${sample.asset.log}:${gradeHash(sample.clip.grade.encoded)}:$view"
         val cached = if (proxy) cache[key] else null
         val bitmap = if (cached != null) { metadata = cached.metadata; cached.bitmap } else {
             prepare(sample)
@@ -407,6 +445,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         runCatching { compute?.detachSurface() }; surfaceAttached = false
         compute?.close(); compute = null
         source?.close(); source = null
+        encodedSource?.close(); encodedSource = null; encodedLog = null
         metadata = null; assetId = null; captured = null
     }
     // Published bitmaps are deliberately not recycled here either (see

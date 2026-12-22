@@ -102,7 +102,7 @@ object EditPresets {
     fun applyTo(context: Context, preset: EditPreset, sources: Collection<String>): Int = sources.count { source ->
         runCatching {
             val schema = RapidDefaults.schema
-            RapidGradeStore.save(context, source, preset.applyTo(RapidGradeStore.load(context, source, schema) ?: schema.defaults()))
+            RapidGradeStore.save(context, source, preset.applyTo(RapidGradeStore.load(context, source, schema) ?: RapidDefaults.grade(com.matthew.crs.project.ProjectMedia.isVideo(context, android.net.Uri.parse(source)))))
         }.isFailure
     }
 

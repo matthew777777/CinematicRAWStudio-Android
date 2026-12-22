@@ -84,9 +84,9 @@ data class StillMetadata(val make: String = "", val model: String = "", val lens
     }
 }
 
-/** Format and encoder choices for a photo or a frame of a take ([raw]: its DNG can be saved too). */
+/** Format and encoder choices for a photo or a frame of a take ([raw]: its DNG can be saved too; [photo]: not a frame of a video). */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable fun StillExportSheet(initial: StillOptions, raw: Boolean, look: RapidOutput, onDismiss: () -> Unit, onExport: (StillOptions) -> Unit) {
+@Composable fun StillExportSheet(initial: StillOptions, raw: Boolean, photo: Boolean, look: RapidOutput, onDismiss: () -> Unit, onExport: (StillOptions) -> Unit) {
     var options by remember { mutableStateOf(if (!raw && initial.format == StillFormat.DNG) initial.copy(format = StillFormat.JPEG) else initial) }
     @Composable fun <T> Pick(title: String, items: List<T>, selected: T, name: (T) -> String, pick: (T) -> Unit) {
         Text(title, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyMedium)
@@ -102,7 +102,7 @@ data class StillMetadata(val make: String = "", val model: String = "", val lens
     @Composable fun Note(text: String) = Text(text, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text(if (raw) "Save Frame" else "Export Photo", style = MaterialTheme.typography.titleMedium)
+            Text(if (photo) "Export Photo" else "Save Frame", style = MaterialTheme.typography.titleMedium)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Pick("Format", StillFormat.entries.filter { raw || it != StillFormat.DNG }, options.format, { it.title }) { options = options.copy(format = it) }
                 val hdrNote = if (look == RapidOutput.Upstream) "Highlights above SDR white are kept for HDR screens." else "The ${look.title} look ends at SDR white. Choose the RapidRAW look to keep brighter highlights."
@@ -129,7 +129,7 @@ data class StillMetadata(val make: String = "", val model: String = "", val lens
                     StillFormat.DNG -> Note("The frame as it was recorded, without the grade.")
                 }
             }
-            Button({ onExport(options) }, Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 24.dp)) { Text(if (raw) "Save" else "Export") }
+            Button({ onExport(options) }, Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 24.dp)) { Text(if (photo) "Export" else "Save") }
         }
     }
 }

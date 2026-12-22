@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,8 +54,8 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_TAB = "tab"
     }
 
-    /** Take Uri delivered by ACTION_VIEW (file managers, adb tests), at launch or later. */
-    private val viewRequest = mutableStateOf<String?>(null)
+    /** Files from Open With, Edit or Share (and adb tests), at launch or later. */
+    private val viewRequest = mutableStateOf<List<Uri>>(emptyList())
     private val tabRequest = mutableStateOf<String?>(null)
 
     /** Full-screen look: status and navigation bars hidden; a swipe from the edge shows them briefly. */
@@ -85,13 +86,15 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         SurfacePreview.enabled = intent.getBooleanExtra("crs_surface", SurfacePreview.enabled)
-        intent.data?.let { viewRequest.value = it.toString() }
+        IncomingFiles.uris(intent).let { if (it.isNotEmpty()) viewRequest.value = it }
         intent.getStringExtra(EXTRA_TAB)?.let { tabRequest.value = it }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (savedInstanceState == null) {
-            viewRequest.value = intent?.data?.toString()
+            // The editor preview reads its own source; reopening from Recents must not import again.
+            if (intent?.getBooleanExtra("rapidraw_editor_preview", false) != true &&
+                (intent?.flags ?: 0) and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) viewRequest.value = IncomingFiles.uris(intent)
             tabRequest.value = intent?.getStringExtra(EXTRA_TAB)
         }
         getExternalFilesDir(null)  // app storage for proxies and exports (created on first launch)
@@ -141,8 +144,24 @@ class MainActivity : ComponentActivity() {
                     warmed = true
                 }
                 val requested = viewRequest.value
+                var visiting by rememberSaveable { mutableStateOf<String?>(null) }
+                var arrivals by remember { mutableIntStateOf(0) }
+                var problem by remember { mutableStateOf<String?>(null) }
                 LaunchedEffect(requested) {
-                    if (requested != null) { open = requested; projectId = null; viewRequest.value = null }
+                    if (requested.isEmpty()) return@LaunchedEffect
+                    val received = withContext(Dispatchers.IO) { IncomingFiles.receive(applicationContext, requested) }
+                    problem = received.problem
+                    if (received.open != null || received.photos > 0) {
+                        open = received.open?.toString(); visiting = open
+                        projectId = null; rapidPreview = false; rapidSource = null
+                        if (received.photos > 0) { tab = Tab.Photos; arrivals++ }
+                    }
+                    viewRequest.value = emptyList()
+                }
+                // Back from a file another app sent leads back to that app.
+                val close = { if (open != null && open == visiting && !isTaskRoot) finish() else open = null }
+                problem?.let { text ->
+                    AlertDialog({ problem = null }, { TextButton({ problem = null }) { Text("OK") } }, title = { Text("Cannot Open") }, text = { Text(text) })
                 }
                 LaunchedEffect(tabRequest.value) {
                     if (tabRequest.value == "exports") { tab = Tab.Exports; open = null; projectId = null }
@@ -159,8 +178,9 @@ class MainActivity : ComponentActivity() {
                 val places = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 val uri = open
                 val editing = rapidPreview || projectId != null || uri != null
-                if (!warmed && editing) {
-                    BackHandler { rapidPreview = false; rapidSource = null; projectId = null; open = null }
+                if (requested.isNotEmpty()) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), Alignment.Center) { CircularProgressIndicator() }
+                else if (!warmed && editing) {
+                    BackHandler { rapidPreview = false; rapidSource = null; projectId = null; close() }
                     WarmupScreen(warmProgress)
                 } else when {
                     rapidPreview -> com.matthew.crs.rapidraw.RapidEditorScreen(onBack = { rapidPreview = false; rapidSource = null }, source = rapidSource?.let(Uri::parse))
@@ -169,8 +189,8 @@ class MainActivity : ComponentActivity() {
                         com.matthew.crs.project.SequenceScreen(projectId!!, onBack = { projectId = null })
                     }
                     uri != null -> {
-                        BackHandler { open = null }
-                        com.matthew.crs.rapidraw.RapidEditorScreen(onBack = { open = null }, source = Uri.parse(uri),
+                        BackHandler { close() }
+                        com.matthew.crs.rapidraw.RapidEditorScreen(onBack = { close() }, source = Uri.parse(uri),
                             // Back from the photo leads to where it is kept.
                             onEditPhoto = { tab = Tab.Photos; open = it.toString() })
                     }
@@ -181,7 +201,7 @@ class MainActivity : ComponentActivity() {
                             Box(Modifier.padding(bottom = pad.calculateBottomPadding()).consumeWindowInsets(pad).fillMaxSize()) {
                                 places.SaveableStateProvider(tab.name) { when (tab) {
                                     Tab.Library -> GalleryScreen(onOpen = { open = it.toString() }, onOpenProject = { projectId = it }, onNewEditor = { rapidSource = null; rapidPreview = true })
-                                    Tab.Photos -> com.matthew.crs.photo.PhotosScreen(onOpen = { open = it.toString() })
+                                    Tab.Photos -> androidx.compose.runtime.key(arrivals) { com.matthew.crs.photo.PhotosScreen(onOpen = { open = it.toString() }) }
                                     Tab.Projects -> com.matthew.crs.project.ProjectsScreen(onOpen = { projectId = it })
                                     Tab.Exports -> com.matthew.crs.project.ExportsScreen()
                                 } }

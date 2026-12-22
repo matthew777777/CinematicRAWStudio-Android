@@ -48,7 +48,8 @@ The **Crop** tab frames a capture with RapidRAW's own geometry keys: shapes (ori
 
 ### Edit RAW photos
 - The Library and the **Photos** tab can each list several folders: Library Options → **Captures Folders**, Photo Options → **Photo Folders**. Removing a folder only takes it off the list.
-- The **Photos** tab holds photos from the folders you choose, single imports, and frames taken out of captures.
+- The **Photos** tab holds photos from the folders you choose, single imports, photos sent by other apps, and frames taken out of captures.
+- Galleries and file managers list the app under **Edit**, **Open With** and **Share** for RAW photos, MP4/MOV videos and `.craw` captures. A photo that is only lent to the app is copied into Photos, so its edits stay; Back returns to the other app. Several photos can be shared at once.
 - In a capture, the camera button beside the picture (or menu → **Edit Frame as Photo**) makes a DNG photo of the current frame and opens it with the capture's grade. The capture is not changed. The photo is stored in the app; use its **Save DNG** action to keep a copy elsewhere, because uninstalling the app deletes it.
 - Files are read with [rawler](https://github.com/dnglab/dnglab), the decoder RapidRAW uses. Checked with sample files from Apple, Canon (CR2, sRAW, CR3), Fujifilm (Bayer and X-Trans), Hasselblad, Leica (color and monochrome), Nikon, Olympus, Panasonic, Pentax, Phase One, Samsung and Sony. Cameras rawler does not know are refused with a message; see its [camera list](https://github.com/dnglab/dnglab/blob/main/SUPPORTED_CAMERAS.md).
 - **Quad Bayer** (4×4 color filter) DNGs are demosaiced directly at full resolution, without first being rearranged to Bayer:
@@ -59,6 +60,7 @@ The **Crop** tab frames a capture with RapidRAW's own geometry keys: shapes (ori
 
 ### Edit a sequence
 - Create and reopen saved projects.
+- Add CRAW captures or MP4/MOV videos. Log footage (S-Log3, V-Log, LogC3/LogC4, Canon Log 3, F-Log2, N-Log, Apple Log, DJI D-Log/M and more) is linearized with the profile picked in the clip inspector or editor (**Source Color**), then graded like everything else; SDR/HLG/PQ files use their own tags.
 - Place clips on a timeline, trim, split, move and remove them.
 - Keep camera audio linked to its video and add separate audio tracks.
 - Adjust clip grades, audio gain, mute and solo.
