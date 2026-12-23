@@ -100,7 +100,7 @@ The grading renderer requires Vulkan. There is no CPU grading fallback for unsup
 
 ## Build from source
 
-You need the Android SDK, NDK 27.0.12077973, Rust/Cargo and the Android Rust targets:
+You need JDK 21 or newer, the Android SDK (platform 37.2), NDK 30.0.16248370, CMake 4.4.5, Rust/Cargo and the Android Rust targets:
 
 ```sh
 rustup target add aarch64-linux-android armv7-linux-androideabi

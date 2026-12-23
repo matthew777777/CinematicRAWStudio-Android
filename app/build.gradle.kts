@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "com.matthew.crs"
-    compileSdk = 37
-    ndkVersion = "27.0.12077973"
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         // Isolated device validation can coexist with a differently signed installed release.
         applicationId = providers.gradleProperty("crsApplicationId").orElse("com.matthew.crs").get()
         minSdk = 30
-        targetSdk = 35
+        targetSdk = 37
         versionCode = 10
         versionName = "0.10.0"
         // -PtestRunner=androidx.test.runner.AndroidJUnitRunner for the JUnit device tests (Firebase Test Lab runs only those).
@@ -66,26 +66,26 @@ android {
         }
     }
     buildFeatures { compose = true }
-    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "4.4.5" } }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2025.06.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.documentfile:documentfile:1.1.0")
     testImplementation("junit:junit:4.13.2")
     // Device tests Firebase Test Lab can run (it needs a JUnit runner); ProjectInstrumentation stays the default.
-    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20250517")
+    testImplementation("org.json:json:20261213")
 }

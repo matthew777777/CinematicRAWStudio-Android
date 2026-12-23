@@ -127,7 +127,9 @@ fun StudioSlider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifie
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0, onValueChangeFinished: (() -> Unit)? = null, handle: Dp = 36.dp) {
     val touches = remember { MutableInteractionSource() }
     val colors = SliderDefaults.colors(inactiveTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = .5f))
-    Slider(value, onValueChange, modifier, enabled, onValueChangeFinished, colors, touches, steps,
+    val state = remember(steps, valueRange) { SliderState(value, steps, valueRange) }
+    state.value = value
+    Slider(state, onValueChange, modifier, enabled, onValueChangeFinished, colors, touches,
         thumb = { SliderDefaults.Thumb(touches, colors = colors, enabled = enabled, thumbSize = DpSize(4.dp, handle)) },
-        track = { SliderDefaults.Track(it, Modifier.height(10.dp), enabled, colors, drawStopIndicator = null) }, valueRange = valueRange)
+        track = { SliderDefaults.Track(it, Modifier.height(10.dp), enabled, colors, drawStopIndicator = null) })
 }
