@@ -339,9 +339,6 @@ impl ComputePipelines {
         &self.compiled(device, group)[entry]
     }
 
-    /// CRS: compiles each pipeline of `group` alone on `device` and names the
-    /// first one the driver refuses. Some phone drivers fail a pipeline in a way
-    /// that loses the whole device, so this runs on a device of its own.
     /// CRS: builds each pipeline of `group` alone on `device` and reports each one.
     /// A refused pipeline may show as an error in a scope, or only as an uncaptured
     /// error or a lost device: `drain` returns what those handlers caught since the last call.
