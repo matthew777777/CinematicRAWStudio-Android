@@ -363,44 +363,85 @@ static MODEL: LazyLock<Option<Model>> = LazyLock::new(|| {
     Some(Model { strength: [floats[0], floats[1]], coherence: [floats[2], floats[3]], filters })
 });
 
-/// Cells across the picture the sensitivities are measured in and looked up by.
-const CELLS: usize = 64;
-/// Terms of the cubic surface fitted to each pixel's sensitivity.
-const TERMS: usize = 10;
-/// Blocks whose neighbours of the same colour differ by more than this are not flat.
-const FLAT_BLOCK: f32 = 0.015;
-/// Pull towards no correction, as if this many blocks per term measured exactly 1.
-const RIDGE: f64 = 2000.0;
-/// Fewer flat blocks than this and the picture is too busy to measure itself.
-const MIN_FLAT: f64 = 20_000.0;
+/// Lookup cells across the picture.
+const CELLS: usize = 256;
+/// Terms of a surface of order 5, lowest order first.
+const TERMS: usize = 21;
+const ORDERS: [usize; 5] = [0, 1, 2, 3, 5];
+/// Fewer usable tiles than this and the picture cannot measure itself.
+const MIN_TILES: usize = 64;
 
-/// How much light each pixel of the 4 x 4 period collects compared with the other
-/// three of its 2 x 2 block, and the two green blocks compared with each other.
-/// Off the optical axis the four pixels under one colour filter see the lens at
-/// different angles: up to 5 % apart, which a full size demosaic turns into a maze.
-/// Measured on the picture itself: in flat areas the four should read the same.
+/// How much light each pixel of the period collects compared with the rest of its same-colour block, and the
+/// two green blocks compared with each other. Pixels under a shared lens see the light at different angles: a
+/// few per cent apart in the centre, up to 50 % at the edges (vivo V2454A), which a full size demosaic turns
+/// into a maze. Measured on the picture itself: over a tile the pixels of a block should read the same. All
+/// unclipped tiles count, textured and dark ones less; with flat tiles alone the surfaces run away where a
+/// scene has none. Regions held out of the fit choose the order of the surfaces.
 pub struct SubGains {
     cell: usize,
     cols: usize,
     rows: usize,
-    /// Multipliers per cell, indexed by (y & 3) * 4 + (x & 3) of the sensor.
-    table: Vec<[f32; 16]>,
+    period: usize,
+    /// Multipliers per cell, indexed by (y mod period) * period + (x mod period).
+    table: Vec<f32>,
     /// Largest correction, for the log.
     pub largest: f32,
 }
+
+struct GainTile { terms: [f64; TERMS], fold: u8, trust: f64, ratio: Vec<f32>, green: f32 }
 
 impl SubGains {
     #[inline]
     pub fn at(&self, x: usize, y: usize) -> f32 {
         let (cx, cy) = ((x / self.cell).min(self.cols - 1), (y / self.cell).min(self.rows - 1));
-        self.table[cy * self.cols + cx][(y & 3) * 4 + (x & 3)]
+        self.table[((cy * self.cols + cx) * self.period + y % self.period) * self.period + x % self.period]
     }
 
     fn terms(u: f64, v: f64) -> [f64; TERMS] {
-        [1.0, u, v, u * u, u * v, v * v, u * u * u, u * u * v, u * v * v, v * v * v]
+        let mut out = [0.0; TERMS];
+        let mut k = 0;
+        for d in 0..=5 {
+            for j in 0..=d {
+                out[k] = u.powi(d - j) * v.powi(j);
+                k += 1;
+            }
+        }
+        out
     }
 
-    /// `sample(x, y)`: black subtracted, 1 = white, not white balanced, in sensor coordinates.
+    /// Robust (reweighted) least squares on the first `n` terms, without the tiles of `skip`.
+    fn fit(tiles: &[&GainTile], value: &dyn Fn(&GainTile) -> f32, skip: Option<u8>, n: usize, rounds: usize) -> [f64; TERMS] {
+        let mut weight: Vec<f64> = tiles.iter().map(|t| t.trust).collect();
+        let mut found = [0.0; TERMS];
+        for round in 0..rounds {
+            let (mut a, mut b) = ([[0.0f64; TERMS]; TERMS], [0.0f64; TERMS]);
+            for (t, &w) in tiles.iter().zip(&weight) {
+                if Some(t.fold) == skip { continue; }
+                let y = value(t) as f64;
+                for r in 0..n {
+                    let wt = w * t.terms[r];
+                    b[r] += wt * y;
+                    for c in 0..n { a[r][c] += wt * t.terms[c]; }
+                }
+            }
+            for (r, row) in a.iter_mut().enumerate() { row[r] += if r < n { 1e-3 } else { 1.0 }; }
+            found = solve(a, b);
+            if round + 1 == rounds { break; }
+            let miss: Vec<f64> = tiles.iter().map(|t| (value(t) as f64 - Self::value(&found, &t.terms)).abs() * t.trust.sqrt()).collect();
+            let mut kept: Vec<f64> = tiles.iter().zip(&miss).filter(|(t, _)| Some(t.fold) != skip).map(|(_, &m)| m).collect();
+            if kept.is_empty() { break; }
+            let middle = kept.len() / 2;
+            let sigma = 1.4826 * *kept.select_nth_unstable_by(middle, f64::total_cmp).1 + 1e-4;
+            for ((w, t), m) in weight.iter_mut().zip(tiles).zip(&miss) { *w = t.trust / (m / sigma).max(0.5); }
+        }
+        found
+    }
+
+    fn value(surface: &[f64; TERMS], terms: &[f64; TERMS]) -> f64 {
+        surface.iter().zip(terms).map(|(a, b)| a * b).sum()
+    }
+
+    /// `sample(x, y)`: black subtracted, 1 = white, not white balanced; `colors` in the same coordinates.
     pub fn measure(
         sample: &(dyn Fn(usize, usize) -> f32 + Sync),
         width: usize,
@@ -408,120 +449,95 @@ impl SubGains {
         colors: &[[u8; GRID]; GRID],
     ) -> Option<Self> {
         use rayon::prelude::*;
-        let at = |x: usize, y: usize| colors[y % GRID][x % GRID];
-        // Which of the two green blocks of the period a column belongs to.
-        let (ox, _) = block_phase(colors, 0, 0);
-        let half_of = move |x: usize| ((x + 4 - ox) & 3) >> 1;
-        let cell = (width / CELLS).clamp(16, 256) / 4 * 4;
+        let (block, [ox, oy]) = super::hgf::layout(colors).filter(|l| l.0 > 1)?;
+        let period = 2 * block;
+        let positions = period * period;
+        // Which of the four same-colour blocks each position belongs to.
+        let part: Vec<usize> = (0..positions).map(|p| ((p / period + oy) / block) % 2 * 2 + ((p % period + ox) / block) % 2).collect();
+        let side = if block == 3 { 96 } else { 64 };
+        let (across, down) = (width / side, height / side);
+        let measured: Vec<GainTile> = (0..down).into_par_iter().flat_map_iter(|ty| {
+            let part = &part;
+            (0..across).filter_map(move |tx| {
+                let mut sums = vec![0.0f64; positions];
+                let mut quarter = [[0.0f64; 4]; 4];
+                for y in 0..side {
+                    for x in 0..side {
+                        let v = sample(tx * side + x, ty * side + y);
+                        if v >= 0.99 { return None; }
+                        let p = y % period * period + x % period;
+                        sums[p] += v as f64;
+                        quarter[y / (side / 2) * 2 + x / (side / 2)][part[p]] += v as f64;
+                    }
+                }
+                let mut mean = [0.0f64; 4];
+                let mut trust = 1.0f64;
+                for c in 0..4 {
+                    let all = quarter.map(|q| q[c]);
+                    let (low, high) = (all.iter().copied().fold(f64::MAX, f64::min), all.iter().copied().fold(f64::MIN, f64::max));
+                    mean[c] = all.iter().sum::<f64>() / (block * block) as f64;
+                    let level = mean[c] * positions as f64 / (side * side) as f64;
+                    if level < 0.002 || low <= 0.0 { return None; }
+                    // Expected error of the ratio: shading and texture, and about 0.15 % of white of noise.
+                    let uneven = (high / low - 1.0) * 0.2;
+                    let noise = period as f64 / side as f64 * 0.0015 / level;
+                    trust = trust.min(1e-4 / (1e-4 + uneven * uneven + noise * noise));
+                }
+                let (u, v) = ((tx as f64 + 0.5) * side as f64 / width as f64, (ty as f64 + 0.5) * side as f64 / height as f64);
+                Some(GainTile {
+                    terms: Self::terms(2.0 * u - 1.0, 2.0 * v - 1.0),
+                    fold: (((u * 12.0) as usize * 5 + (v * 10.0) as usize * 3) % 4) as u8,
+                    trust,
+                    ratio: (0..positions).map(|p| (sums[p] / mean[part[p]]) as f32).collect(),
+                    green: (mean[1] / mean[2]).ln() as f32,
+                })
+            })
+        }).collect();
+        if measured.len() < MIN_TILES { return None; }
+        let thin = |most: usize| -> Vec<&GainTile> {
+            let step = (measured.len() as f64 / most as f64).max(1.0);
+            (0..).map(|i| (i as f64 * step) as usize).take_while(|&i| i < measured.len()).map(|i| &measured[i]).collect()
+        };
+        let count = |order: usize| (order + 1) * (order + 2) / 2;
+        // Position `positions` stands for the green balance.
+        let value = |p: usize| move |t: &GainTile| if p < positions { t.ratio[p] } else { t.green };
+        let few = thin(1200);
+        let errors: Vec<[f64; 5]> = (0..positions).into_par_iter().map(|p| {
+            ORDERS.map(|order| (0..4u8).map(|fold| {
+                let surface = Self::fit(&few, &value(p), Some(fold), count(order), 3);
+                few.iter().filter(|t| t.fold == fold)
+                    .map(|t| (value(p)(t) as f64 - Self::value(&surface, &t.terms)).abs() * t.trust.sqrt()).sum::<f64>()
+            }).sum())
+        }).collect();
+        let order = (0..5).min_by(|&a, &b| {
+            let total = |o: usize| errors.iter().map(|e| e[o]).sum::<f64>();
+            total(a).total_cmp(&total(b))
+        }).map_or(0, |o| ORDERS[o]);
+        let many = thin(4000);
+        let surfaces: Vec<[f64; TERMS]> =
+            (0..=positions).into_par_iter().map(|p| Self::fit(&many, &value(p), None, count(order), 8)).collect();
+
+        let cell = (width / CELLS).max(16).next_multiple_of(period);
         let (cols, rows) = (width.div_ceil(cell), height.div_ceil(cell));
-        // Per cell: sums of the ratio to the block mean for the 16 positions, how
-        // many blocks, and the log ratio of the green blocks (sum, count).
-        #[derive(Clone, Copy, Default)]
-        struct Cell { ratio: [f64; 16], blocks: [f64; 16], green: f64, greens: f64 }
-        // Blocks start at (bx0 + 2 i, by0 + 2 j); their means are worked out once per band of rows.
-        let (bx0, by0) = ((at(0, 0) != at(1, 0)) as usize, (at(0, 0) != at(0, 1)) as usize);
-        let (bw, bh) = ((width - bx0) / 2, (height - by0) / 2);
-        let cells: Vec<Cell> = (0..rows)
-            .into_par_iter()
-            .flat_map_iter(|cy| {
-                let mut line = vec![Cell::default(); cols];
-                let block_row = |y: usize| y.saturating_sub(by0).div_ceil(2).min(bh);
-                let (first, last) = (block_row(cy * cell).max(4), block_row((cy + 1) * cell).min(bh.saturating_sub(4)));
-                if first >= last || bw < 12 {
-                    return line;
-                }
-                let base = first - 2;
-                let mut means = vec![0.0f32; (last + 2 - base) * bw];
-                for (k, row) in means.chunks_exact_mut(bw).enumerate() {
-                    let y = by0 + 2 * (base + k);
-                    for (i, m) in row.iter_mut().enumerate() {
-                        let x = bx0 + 2 * i;
-                        *m = 0.25 * (sample(x, y) + sample(x + 1, y) + sample(x, y + 1) + sample(x + 1, y + 1));
-                    }
-                }
-                let mean = |i: usize, j: usize| means[(j - base) * bw + i];
-                for j in first..last {
-                    let y = by0 + 2 * j;
-                    for i in 4..bw - 4 {
-                        let x = bx0 + 2 * i;
-                        let m = mean(i, j);
-                        if !(0.02..0.6).contains(&m) { continue; }
-                        let around = [mean(i - 2, j), mean(i + 2, j), mean(i, j - 2), mean(i, j + 2)];
-                        if around.iter().any(|v| (v - m).abs() > FLAT_BLOCK * m) { continue; }
-                        let s = [sample(x, y), sample(x + 1, y), sample(x, y + 1), sample(x + 1, y + 1)];
-                        if s.iter().any(|v| (v / m - 1.0).abs() > 0.2 || *v > 0.9) { continue; }
-                        let cell = &mut line[(x / cell).min(cols - 1)];
-                        for (k, v) in s.iter().enumerate() {
-                            let p = ((y + k / 2) & 3) * 4 + ((x + k % 2) & 3);
-                            cell.ratio[p] += (v / m) as f64;
-                            cell.blocks[p] += 1.0;
-                        }
-                        // Green blocks of a Quad Bayer touch diagonally; compare each with the one down-left.
-                        if at(x, y) == 1 && at(x - 2, y + 2) == 1 {
-                            let other = mean(i - 1, j + 1);
-                            if (other - m).abs() < FLAT_BLOCK * m {
-                                cell.green += ((m / other) as f64).ln() * if half_of(x) == 0 { 1.0 } else { -1.0 };
-                                cell.greens += 1.0;
-                            }
-                        }
-                    }
-                }
-                line
-            })
-            .collect();
-        let flat: f64 = cells.iter().map(|c| c.blocks.iter().sum::<f64>() / 4.0).sum();
-        if flat < MIN_FLAT {
-            return None;
-        }
-        // One cubic surface per position (and for the green balance), fitted by weighted
-        // least squares to the cell means, pulled towards no correction where unmeasured.
-        let place = |i: usize| {
-            let (cx, cy) = (i % cols, i / cols);
-            (((cx as f64 + 0.5) * cell as f64 / width as f64) * 2.0 - 1.0, ((cy as f64 + 0.5) * cell as f64 / height as f64) * 2.0 - 1.0)
-        };
-        let fit = |weight: &dyn Fn(&Cell) -> f64, target: &dyn Fn(&Cell) -> f64| -> [f64; TERMS] {
-            let mut a = [[0.0f64; TERMS]; TERMS];
-            let mut b = [0.0f64; TERMS];
-            for (i, cell) in cells.iter().enumerate() {
-                let w = weight(cell);
-                if w <= 0.0 { continue; }
-                let (u, v) = place(i);
-                let t = Self::terms(u, v);
-                let y = target(cell);
-                for r in 0..TERMS {
-                    b[r] += w * t[r] * y;
-                    for c in 0..TERMS { a[r][c] += w * t[r] * t[c]; }
-                }
-            }
-            for (r, row) in a.iter_mut().enumerate() { row[r] += RIDGE; }
-            solve(a, b)
-        };
-        let surfaces: Vec<[f64; TERMS]> = (0..16)
-            .map(|p| fit(&|c| c.blocks[p], &|c| c.ratio[p] / c.blocks[p].max(1.0) - 1.0))
-            .collect();
-        let green = fit(&|c| c.greens, &|c| c.green / c.greens.max(1.0));
+        let mut table = Vec::with_capacity(cols * rows * positions);
         let mut largest = 0.0f32;
-        let table = (0..cols * rows)
-            .map(|i| {
-                let (u, v) = place(i);
-                let t = Self::terms(u, v);
-                let value = |s: &[f64; TERMS]| s.iter().zip(&t).map(|(a, b)| a * b).sum::<f64>();
-                let mut gains = [1.0f32; 16];
-                // Half the green difference to each green block, the opposite way.
-                let half = 0.5 * value(&green);
-                for p in 0..16 {
-                    let (x, y) = (p % 4, p / 4);
-                    let mut g = 1.0 / (1.0 + value(&surfaces[p])).clamp(0.8, 1.25);
-                    if colors[y][x] == 1 {
-                        g *= (-half * if half_of(x) == 0 { 1.0 } else { -1.0 }).exp();
-                    }
-                    gains[p] = g as f32;
-                    largest = largest.max((g as f32 - 1.0).abs());
-                }
-                gains
-            })
-            .collect();
-        Some(Self { cell, cols, rows, table, largest })
+        for i in 0..cols * rows {
+            let place = |k: usize, size: usize| (((k as f64 + 0.5) * cell as f64 / size as f64) * 2.0 - 1.0).min(1.0);
+            let terms = Self::terms(place(i % cols, width), place(i / cols, height));
+            let ratio: Vec<f64> = (0..positions).map(|p| Self::value(&surfaces[p], &terms).clamp(0.4, 2.0)).collect();
+            let mut mean = [0.0f64; 4];
+            for p in 0..positions { mean[part[p]] += ratio[p] / (block * block) as f64; }
+            // Half the green difference to each green block, the opposite way.
+            let half = 0.5 * Self::value(&surfaces[positions], &terms).clamp(-0.2, 0.2);
+            for p in 0..positions {
+                let green = match part[p] { 1 => (-half).exp(), 2 => half.exp(), _ => 1.0 };
+                let gain = (mean[part[p]] / ratio[p] * green) as f32;
+                largest = largest.max((gain - 1.0).abs());
+                table.push(gain);
+            }
+        }
+        log::info!("Pixel sensitivities: {} tiles, order {order}, up to {largest:.3}", measured.len());
+        Some(Self { cell, cols, rows, period, table, largest })
     }
 }
 
@@ -588,5 +604,26 @@ mod tests {
         let sample = |x: usize, y: usize| picture(x, y, w, h);
         let gains = SubGains::measure(&sample, w, h, &colors()).expect("flat enough");
         assert!(gains.largest < 0.002, "{}", gains.largest);
+    }
+
+    /// As strong as on the V2454A, for every block size, with the lower half too dark or busy to be flat.
+    #[test]
+    fn undoes_strong_mismatch_everywhere() {
+        let (w, h) = (1920, 1440);
+        for block in 2..=4usize {
+            let colors: [[u8; GRID]; GRID] = std::array::from_fn(|y| std::array::from_fn(|x| ((y / block) % 2 + (x / block) % 2) as u8));
+            let mismatch = |x: usize, _y: usize| {
+                let u = 2.0 * x as f32 / w as f32 - 1.0;
+                1.0 + 0.4 * u * u * if (x % block) * 2 + 1 < block { 1.0 } else if (x % block) * 2 + 1 > block { -1.0 } else { 0.0 }
+            };
+            let sample = |x: usize, y: usize| {
+                let busy = if y > h / 2 && (x / 23 + y / 19) % 2 == 0 { 0.02 } else { 0.0 };
+                (if y > h / 2 { 0.01 } else { 0.3 } + busy) * mismatch(x, y)
+            };
+            let gains = SubGains::measure(&sample, w, h, &colors).expect("usable");
+            let mut worst = 0.0f32;
+            for y in (0..h).step_by(37) { for x in (0..w).step_by(41) { worst = worst.max((gains.at(x, y) * mismatch(x, y) - 1.0).abs()); } }
+            assert!(worst < 0.03, "{block}: left {worst}");
+        }
     }
 }

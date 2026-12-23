@@ -40,6 +40,7 @@ extern "C" int32_t crs_rapidraw_render_surface(const void*,const uint8_t*,size_t
 extern "C" int32_t crs_rapidraw_render16(const void*,const uint8_t*,size_t,uint16_t*,size_t);
 
 extern "C" void* crs_photo_open(int32_t);
+extern "C" void crs_photo_noise_removal(uint32_t);
 extern "C" void crs_photo_free(void*);
 extern "C" intptr_t crs_photo_info(const void*,uint8_t*,size_t);
 extern "C" int32_t crs_photo_size(const void*,uint32_t,uint32_t*);
@@ -266,6 +267,8 @@ Java_com_matthew_crs_rapidraw_RapidComputeSession_nativeRender16(JNIEnv* env,jcl
 }
 
 // RAW photos (com.matthew.crs.photo.RawPhoto).
+extern "C" JNIEXPORT void JNICALL
+Java_com_matthew_crs_photo_RawPhoto_nativeNoiseRemoval(JNIEnv*,jclass,jint scale) { crs_photo_noise_removal(static_cast<uint32_t>(std::max(scale,1))); }
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_matthew_crs_photo_RawPhoto_nativeOpen(JNIEnv* env,jclass,jint fd) {
     auto* photo=crs_photo_open(fd);

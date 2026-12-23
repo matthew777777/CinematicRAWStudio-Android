@@ -47,6 +47,11 @@ fn release_memory() {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn crs_photo_noise_removal(scale: u32) {
+    super::hgf::set_noise_removal(scale);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn crs_photo_open(fd: i32) -> *mut Photo {
     match isolated(|| Photo::open(&source(fd)?)) {
         Ok(photo) => Box::into_raw(Box::new(photo)),

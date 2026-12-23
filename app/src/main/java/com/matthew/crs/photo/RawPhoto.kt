@@ -49,6 +49,16 @@ object PhotoMemory {
     }.let { it.availMem - it.threshold }
 }
 
+/** How strongly the learned demosaic cleans noise: [scale] times the noise measured in the photo is what it is told. */
+enum class NoiseRemoval(val title: String, val note: String, val scale: Int) {
+    Low("Low", "Most fine detail, most grain", 1), Medium("Medium", "Less grain, almost the same detail in good light", 2), High("High", "Smoothest, fine texture gets softer", 4);
+    fun save(context: Context) = context.getSharedPreferences("photos", Context.MODE_PRIVATE).edit().putString("noise-removal", name).apply()
+    companion object {
+        fun of(name: String?) = entries.find { it.name == name } ?: Medium
+        fun load(context: Context) = of(context.getSharedPreferences("photos", Context.MODE_PRIVATE).getString("noise-removal", null))
+    }
+}
+
 /** A decoded RAW photo of any camera (native memory, up to a few hundred MB): close it as soon as it is developed. */
 class RawPhoto private constructor(private var handle: Long) : Closeable {
     val info = PhotoInfo.parse(String(nativeInfo(handle), Charsets.UTF_8))
@@ -60,8 +70,10 @@ class RawPhoto private constructor(private var handle: Long) : Closeable {
     companion object {
         init { System.loadLibrary("rapidrawhost") }
 
-        fun open(context: Context, uri: Uri): RawPhoto =
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { RawPhoto(nativeOpen(it.fd)) } ?: error("Cannot open this photo")
+        fun open(context: Context, uri: Uri): RawPhoto {
+            nativeNoiseRemoval(NoiseRemoval.load(context).scale)
+            return context.contentResolver.openFileDescriptor(uri, "r")?.use { RawPhoto(nativeOpen(it.fd)) } ?: error("Cannot open this photo")
+        }
 
         /** The camera's own JPEG, upright, or null when the file has none. Decoded at about the size asked for. */
         fun embeddedPreview(context: Context, uri: Uri, maxEdge: Int): Bitmap? = context.contentResolver.openFileDescriptor(uri, "r")?.use { file ->
@@ -100,6 +112,7 @@ class RawPhoto private constructor(private var handle: Long) : Closeable {
         /** Frees a prepared photo nobody developed, if it is [uri]. */
         @Synchronized fun release(uri: Uri) { if (prepared?.first == uri.toString()) { prepared?.second?.close(); prepared = null } }
 
+        @JvmStatic private external fun nativeNoiseRemoval(scale: Int)
         @JvmStatic private external fun nativeOpen(fd: Int): Long
         @JvmStatic private external fun nativeClose(photo: Long)
         @JvmStatic private external fun nativeInfo(photo: Long): ByteArray

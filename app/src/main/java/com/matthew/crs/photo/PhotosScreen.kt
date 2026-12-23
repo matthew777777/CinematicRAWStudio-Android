@@ -46,6 +46,8 @@ import kotlinx.coroutines.*
     var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var options by remember { mutableStateOf(PhotoLibrary.options ?: GalleryOptions.load(context, "photos")) }
     var optionsSheet by remember { mutableStateOf(false) }
+    var noiseRemoval by remember { mutableStateOf(NoiseRemoval.load(context)) }
+    var choosingNoise by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var deleteSelected by remember { mutableStateOf(false) }
     var resetSelected by remember { mutableStateOf(false) }
@@ -108,6 +110,7 @@ import kotlinx.coroutines.*
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "Photo Options") }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text(if (folders.isEmpty()) "Choose Photo Folder" else "Photo Folders") }, { menu = false; if (folders.isEmpty()) pickFolder.launch(null) else foldersSheet = true }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) })
+                    DropdownMenuItem({ Text("Noise Removal: ${noiseRemoval.title}") }, { menu = false; choosingNoise = true }, leadingIcon = { Icon(Icons.Default.Tune, null) })
                     DropdownMenuItem({ Text("Refresh") }, { menu = false; refresh++ }, leadingIcon = { Icon(Icons.Default.Refresh, null) })
                 }
             }
@@ -172,6 +175,17 @@ import kotlinx.coroutines.*
             }
         }
     }
+    if (choosingNoise) AlertDialog({ choosingNoise = false }, title = { Text("Noise Removal") },
+        text = { Column {
+            Text("For RAW photos opened from now on, when the phone's GPU can run our own demosaic.", style = MaterialTheme.typography.bodyMedium)
+            NoiseRemoval.entries.forEach { choice ->
+                val pick = { noiseRemoval = choice; choice.save(context); choosingNoise = false }
+                Row(Modifier.fillMaxWidth().clickable(onClick = pick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(choice == noiseRemoval, pick)
+                    Column(Modifier.padding(start = 8.dp)) { Text(choice.title); Text(choice.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
+        } }, confirmButton = { TextButton({ choosingNoise = false }) { Text("Close") } })
     if (optionsSheet) GalleryOptionsSheet(options, GallerySort.entries - GallerySort.Length, photos.orEmpty().map(::type).distinct().sorted(),
         onChange = { options = it; it.save(context, "photos") }, onDismiss = { optionsSheet = false })
     if (resetSelected) ConfirmDialog("Reset Edits?", "The edits of ${selected.size} photos are removed. The files are not changed.", "Reset", { resetSelected = false }) {

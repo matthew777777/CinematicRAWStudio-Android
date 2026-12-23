@@ -10,7 +10,7 @@ use rawler::imgop::{Dim2, Point, Rect};
 use rawler::rawimage::{RawImage, RawPhotometricInterpretation};
 use rayon::prelude::*;
 
-use super::quad;
+use super::{hgf, quad, views};
 
 const PEDESTAL_SIGMAS: f32 = 6.0;
 const MIN_SHADOW_SAMPLES: u64 = 4096;
@@ -18,13 +18,16 @@ const NOISE_BINS: usize = 4096;
 const NOISE_RANGE: f32 = 0.05;
 const HALF_NORMAL_MEDIAN: f32 = 0.6745;
 /// Colour patterns are kept on a 12 x 12 grid: a multiple of Bayer's 2, Quad Bayer's 4 and X-Trans' 6.
-pub(super) const GRID: usize = 12;
+pub(super) const GRID: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pattern {
     Bayer,
     Quad,
     XTrans,
+    /// Squares of 3 x 3 and 4 x 4 pixels of one colour in a Bayer pattern.
+    Nona,
+    Hexa,
 }
 
 impl Pattern {
@@ -32,7 +35,8 @@ impl Pattern {
         match self {
             Pattern::Bayer => 2,
             Pattern::Quad => 4,
-            Pattern::XTrans => 6,
+            Pattern::XTrans | Pattern::Nona => 6,
+            Pattern::Hexa => 8,
         }
     }
 
@@ -40,7 +44,7 @@ impl Pattern {
     fn planes(self) -> [usize; 3] {
         match self {
             Pattern::Bayer => [10, 1, 0],
-            Pattern::Quad => [0, 0, 0],
+            Pattern::Quad | Pattern::Nona | Pattern::Hexa => [0, 0, 0],
             Pattern::XTrans => [8, 8, 1],
         }
     }
@@ -49,7 +53,8 @@ impl Pattern {
     pub fn bin(self) -> usize {
         match self {
             Pattern::Bayer => 4,
-            Pattern::Quad => 8,
+            Pattern::Quad | Pattern::Hexa => 8,
+            Pattern::Nona => 6,
             Pattern::XTrans => 3,
         }
     }
@@ -72,6 +77,19 @@ pub struct Mosaic<'a> {
     pub noise: f32,
     /// Quad Bayer: the sensitivity of each pixel against the rest of its block.
     gains: Option<std::sync::Arc<quad::SubGains>>,
+    /// Quad Bayer: regions whose blocks are in reversed order.
+    views: Option<std::sync::Arc<views::Views>>,
+    /// The network that demosaics this mosaic, with everything it needs to know.
+    learned: std::sync::OnceLock<Option<Learned>>,
+}
+
+#[derive(Clone, Copy)]
+struct Learned {
+    net: hgf::Net,
+    offset: [usize; 2],
+    noise: [f32; 2],
+    /// What the network is told, as a multiple of `noise` ([`hgf::set_noise_removal`]).
+    removal: f32,
 }
 
 enum Samples<'a> {
@@ -165,14 +183,16 @@ impl Mosaic<'static> {
         let (pattern, (hex, solitary)) = match cfa.width {
             2 => (Pattern::Bayer, Default::default()),
             4 if quad::is_quad(&colors) => (Pattern::Quad, Default::default()),
+            6 if matches!(hgf::layout(&colors), Some((3, _))) => (Pattern::Nona, Default::default()),
             6 => (Pattern::XTrans, markesteijn_hexagons(&colors)?),
+            8 if matches!(hgf::layout(&colors), Some((4, _))) => (Pattern::Hexa, Default::default()),
             _ => return None,
         };
         (data.len() == width * height).then(|| Self {
             data: Samples::Binned(data),
             stride: width,
             domain: Rect::new(Point::zero(), Dim2::new(width, height)),
-            pattern, colors, hex, solitary, black: [0.0; 4], scale: 1.0, wb: [1.0; 3], noise, gains: None,
+            pattern, colors, hex, solitary, black: [0.0; 4], scale: 1.0, wb: [1.0; 3], noise, gains: None, views: None, learned: Default::default(),
         })
     }
 }
@@ -197,10 +217,18 @@ impl<'a> Mosaic<'a> {
             (2, 2) => Pattern::Bayer,
             (4, 4) => Pattern::Quad,
             (6, 6) => Pattern::XTrans,
+            (8, 8) => Pattern::Hexa,
             _ => return None,
         };
         let colors: [[u8; GRID]; GRID] =
             std::array::from_fn(|y| std::array::from_fn(|x| config.cfa.color_at(y, x) as u8));
+        // 3 x 3 and 4 x 4 squares have no demosaic but the learned one.
+        let pattern = match (pattern, hgf::layout(&colors)) {
+            (Pattern::XTrans | Pattern::Hexa, Some((block, _))) if !hgf::available() || block < 3 => return None,
+            (Pattern::XTrans, Some(_)) => Pattern::Nona,
+            (Pattern::Hexa, None) => return None,
+            (pattern, _) => pattern,
+        };
         let counts = [0u8, 1, 2].map(|c| colors.iter().flatten().filter(|&&v| v == c).count());
         if colors.iter().flatten().any(|&c| c > 2) || counts.contains(&0) {
             return None;
@@ -209,7 +237,8 @@ impl<'a> Mosaic<'a> {
             Pattern::Bayer => Default::default(),
             Pattern::Quad if quad::is_quad(&colors) => Default::default(),
             Pattern::Quad => return None,
-            Pattern::XTrans if counts == [32, 80, 32] => markesteijn_hexagons(&colors)?,
+            Pattern::Nona | Pattern::Hexa => Default::default(),
+            Pattern::XTrans if counts == [128, 320, 128] => markesteijn_hexagons(&colors)?,
             Pattern::XTrans => return None,
         };
 
@@ -230,6 +259,8 @@ impl<'a> Mosaic<'a> {
             wb,
             noise: 0.0,
             gains: None,
+            views: None,
+            learned: Default::default(),
         };
         mosaic.noise = mosaic.read_noise();
         Some(mosaic)
@@ -275,21 +306,45 @@ impl<'a> Mosaic<'a> {
             wb: self.wb,
             noise: self.noise * 0.5,
             gains: None,
+            views: None,
+            learned: Default::default(),
         })
     }
 
-    /// Quad Bayer: how much light each pixel collects against the rest of its block.
+    /// Quad Bayer, 3 x 3 and 4 x 4: how much light each pixel collects against the rest of its block.
     pub(super) fn measure_gains(&self) -> Option<std::sync::Arc<quad::SubGains>> {
         let Rect { p, d } = self.domain;
-        // Measured in domain coordinates and looked up in sensor ones: the domain must start on the period.
-        if self.pattern != Pattern::Quad || p.x % 4 != 0 || p.y % 4 != 0 {
+        if !matches!(self.pattern, Pattern::Quad | Pattern::Nona | Pattern::Hexa) {
             return None;
         }
+        let colors = std::array::from_fn(|y| std::array::from_fn(|x| self.colors[(y + p.y) % GRID][(x + p.x) % GRID]));
         let sample = |x: usize, y: usize| {
             let (ax, ay) = (p.x + x, p.y + y);
             (self.sample(ay * self.stride + ax) - self.black[(ay & 1) * 2 + (ax & 1)]) * self.scale
         };
-        quad::SubGains::measure(&sample, d.w, d.h, &self.colors).map(std::sync::Arc::new)
+        quad::SubGains::measure(&sample, d.w, d.h, &colors).map(std::sync::Arc::new)
+    }
+
+    /// Quad Bayer with a shared lens per block: where defocus reversed the pixels. After [`Self::with_gains`].
+    pub(super) fn measure_views(&self) -> Option<std::sync::Arc<views::Views>> {
+        if self.pattern != Pattern::Quad { return None; }
+        let Learned { offset, noise, .. } = self.learned()?;
+        let Rect { p, d } = self.domain;
+        let first = [(p.x + offset[0]) % 2, (p.y + offset[1]) % 2];
+        let color = |x: usize, y: usize| self.colors[(p.y + y) % GRID][(p.x + x) % GRID] as usize;
+        let level = |x: usize, y: usize| {
+            let v = self.level(p.x + x, p.y + y);
+            let raw = (self.sample((p.y + y) * self.stride + p.x + x) - self.black[((p.y + y) & 1) * 2 + ((p.x + x) & 1)]) * self.scale;
+            (raw < 0.998).then(|| v * self.wb[color(x, y)])
+        };
+        let found = views::Views::measure(&level, d.w, d.h, first, color(first[0], first[1]) == 1, [noise[0] * self.wb[1], noise[1] * sq(self.wb[1])]);
+        if let Some(found) = &found { log::info!("Quad Bayer: {:.0} % of the picture in reversed order", found.share() * 100.0); }
+        found.map(std::sync::Arc::new)
+    }
+
+    pub(super) fn with_views(mut self, views: Option<std::sync::Arc<views::Views>>) -> Self {
+        self.views = views;
+        self
     }
 
     pub(super) fn with_gains(mut self, gains: Option<std::sync::Arc<quad::SubGains>>) -> Self {
@@ -375,7 +430,7 @@ impl<'a> Mosaic<'a> {
     pub fn bin(&self) -> (Vec<[f32; 3]>, Dim2) {
         let size = self.pattern.bin();
         let align = |start: usize, solitary: usize| match self.pattern {
-            Pattern::Bayer | Pattern::Quad => start,
+            Pattern::Bayer | Pattern::Quad | Pattern::Nona | Pattern::Hexa => start,
             Pattern::XTrans => start + (solitary + 2 + 3 - start % 3) % 3,
         };
         let x0 = align(self.domain.p.x, self.solitary[1]);
@@ -1249,12 +1304,109 @@ impl Scratch {
 }
 
 impl Mosaic<'_> {
+    fn learned(&self) -> Option<Learned> {
+        if !hgf::available() {
+            return None;
+        }
+        *self.learned.get_or_init(|| {
+            let (block, offset) = hgf::layout(&self.colors)?;
+            let Rect { p, d } = self.domain;
+            let start = [p.x, p.y].map(|v| v % (2 * block));
+            let shifted = [(offset[0] + start[0]) % (2 * block), (offset[1] + start[1]) % (2 * block)];
+            let sample = |x: usize, y: usize| self.level(p.x + x, p.y + y);
+            let noise = hgf::measure_noise(sample, d.w, d.h, block, shifted);
+            let removal = hgf::noise_removal();
+            let green = [noise[0] * self.wb[1] * removal, noise[1] * sq(self.wb[1]) * removal];
+            let net = hgf::Net::of(block, green);
+            log::info!("Learned demosaic {net:?}, noise {noise:?} x{removal}");
+            Some(Learned { net, offset, noise, removal })
+        })
+    }
+
+    /// Black subtracted sample, 1.0 = white, without the white balance.
+    fn level(&self, ax: usize, ay: usize) -> f32 {
+        let gain = self.gains.as_ref().map_or(1.0, |g| g.at(ax - self.domain.p.x, ay - self.domain.p.y));
+        (self.sample(ay * self.stride + ax) - self.black[(ay & 1) * 2 + (ax & 1)]) * self.scale * gain
+    }
+
+    /// Whether [`Self::demosaic`] runs on the GPU, where larger tiles waste less.
+    pub fn is_learned(&self) -> bool {
+        self.learned().is_some()
+    }
+
+    /// The network's answer for `rect`; false when there is none.
+    fn demosaic_learned(&self, rect: Rect, out: &mut [[f32; 3]]) -> bool {
+        let Some(Learned { net, offset, noise, removal }) = self.learned() else {
+            return false;
+        };
+        let period = self.pattern.period() as isize;
+        // Whole cells: the piece starts on an even position of the pattern.
+        let start = |p: usize, o: usize| {
+            let first = p as isize - hgf::MARGIN as isize;
+            first - (first + o as isize).rem_euclid(2)
+        };
+        let origin = [start(rect.p.x, offset[0]), start(rect.p.y, offset[1])];
+        let (left, top) = ((rect.p.x as isize - origin[0]) as usize, (rect.p.y as isize - origin[1]) as usize);
+        let w = (left + rect.d.w + hgf::MARGIN).next_multiple_of(2);
+        let h = (top + rect.d.h + hgf::MARGIN).next_multiple_of(2);
+        let columns: Vec<usize> =
+            (0..w).map(|x| fold(origin[0] + x as isize, self.domain.p.x, self.domain.d.w, period)).collect();
+        let mut piece = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let ay = fold(origin[1] + y as isize, self.domain.p.y, self.domain.d.h, period);
+            let level = |ax: usize| match &self.views {
+                Some(views) => { let Point { x, y } = self.domain.p; let (sx, sy) = views.source(ax - x, ay - y); self.level(x + sx, y + sy) }
+                None => self.level(ax, ay),
+            };
+            piece.extend(columns.iter().map(|&ax| level(ax) * self.wb[self.colors[ay % GRID][ax % GRID] as usize]));
+        }
+        let position = [0, 1].map(|i| (origin[i] + offset[i] as isize).rem_euclid(period) as usize);
+        let a = self.wb.map(|g| noise[0] * g * removal);
+        let b = self.wb.map(|g| noise[1] * g * g * removal);
+        let Some(rgb) = hgf::run(net, &piece, w, h, position, a, b) else {
+            return false;
+        };
+        for (y, row) in out.chunks_exact_mut(rect.d.w).enumerate() {
+            for (out, p) in row.iter_mut().zip(&rgb[(top + y) * w + left..]) {
+                *out = [p[0], p[1], p[2]];
+            }
+        }
+        true
+    }
+
+    /// Only after a GPU failure in the middle of a photo without a demosaic of its own: colour means.
+    fn demosaic_plain(&self, rect: Rect, out: &mut [[f32; 3]]) {
+        let period = self.pattern.period() as isize;
+        let reach = period / 2;
+        for (i, out) in out.iter_mut().enumerate() {
+            let (x, y) = ((rect.p.x + i % rect.d.w) as isize, (rect.p.y + i / rect.d.w) as isize);
+            let mut sum = [[0.0f32; 2]; 3];
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    let ax = fold(x + dx, self.domain.p.x, self.domain.d.w, period);
+                    let ay = fold(y + dy, self.domain.p.y, self.domain.d.h, period);
+                    let c = self.colors[ay % GRID][ax % GRID] as usize;
+                    sum[c][0] += self.level(ax, ay) * self.wb[c];
+                    sum[c][1] += 1.0;
+                }
+            }
+            *out = sum.map(|[s, n]| s / n.max(1.0));
+        }
+    }
+
     /// White balanced camera RGB of `rect` (in stored pixels, inside the domain).
     pub fn demosaic(&self, scratch: &mut Scratch, rect: Rect, out: &mut [[f32; 3]]) {
+        if self.demosaic_learned(rect, out) {
+            return;
+        }
+        if matches!(self.pattern, Pattern::Nona | Pattern::Hexa) {
+            return self.demosaic_plain(rect, out);
+        }
         let margin = match self.pattern {
             Pattern::Quad => [quad::MARGIN; 2],
             Pattern::Bayer => margin(&BAYER),
             Pattern::XTrans => margin(&MARKESTEIJN),
+            Pattern::Nona | Pattern::Hexa => unreachable!(),
         };
         let (w, h) = (rect.d.w + 2 * margin[0], rect.d.h + 2 * margin[1]);
         if scratch.0.as_ref().is_none_or(|tile| tile.tint.len() < w * h || tile.pattern != self.pattern) {
@@ -1283,6 +1435,7 @@ impl Mosaic<'_> {
             }
             Pattern::Bayer => BAYER,
             Pattern::XTrans => MARKESTEIJN,
+            Pattern::Nona | Pattern::Hexa => unreachable!(),
         };
         let mut reach = [0; 2];
         for (stage, radius) in stages {

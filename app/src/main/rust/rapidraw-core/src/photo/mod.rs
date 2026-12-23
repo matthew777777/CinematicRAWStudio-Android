@@ -7,6 +7,8 @@ mod demosaic;
 mod develop;
 mod exposure;
 mod ffi;
+mod hgf;
+mod views;
 mod hot_pixels;
 mod quad;
 
@@ -46,6 +48,8 @@ pub struct Photo {
     pub info: Info,
     /// Quad Bayer sensitivities, measured the first time a size needs them.
     gains: std::sync::OnceLock<Option<std::sync::Arc<quad::SubGains>>>,
+    /// Quad Bayer: where blocks are in reversed order; measured once.
+    views: std::sync::OnceLock<Option<std::sync::Arc<views::Views>>>,
 }
 
 #[derive(serde::Serialize)]
@@ -226,6 +230,8 @@ impl Photo {
             (Some((Pattern::Bayer, _)), ..) => "Bayer",
             (Some((Pattern::Quad, _)), ..) => "Quad Bayer",
             (Some((Pattern::XTrans, _)), ..) => "X-Trans",
+            (Some((Pattern::Nona, _)), ..) => "Nona Bayer",
+            (Some((Pattern::Hexa, _)), ..) => "4 x 4 Bayer",
             (None, _, true) => "Other color filter",
             (None, 1, _) => "Monochrome",
             _ => "Full color",
@@ -251,7 +257,7 @@ impl Photo {
         };
         (info.width, info.height) =
             if swaps_axes(orientation) { (crop.d.h, crop.d.w) } else { (crop.d.w, crop.d.h) };
-        Ok(Self { raw, crop, orientation, balance, calibration, floating, info, gains: Default::default() })
+        Ok(Self { raw, crop, orientation, balance, calibration, floating, info, gains: Default::default(), views: Default::default() })
     }
 
     /// Upright size with a long edge of at most `max_edge` (0: full size).
@@ -278,7 +284,8 @@ impl Photo {
         }
         let source = Source::new(self, ow)?;
         let (sx, sy) = (source.crop.d.w as f64 / ow as f64, source.crop.d.h as f64 / oh as f64);
-        let (tw, th) = (((TILE as f64 / sx) as usize).max(16), ((TILE as f64 / sy) as usize).max(16));
+        let side = if matches!(&source.pixels, Pixels::Mosaic(m) if m.is_learned()) { 2 * TILE } else { TILE };
+        let (tw, th) = (((side as f64 / sx) as usize).max(16), ((side as f64 / sy) as usize).max(16));
         let tiles: Vec<(usize, usize)> =
             (0..oh).step_by(th).flat_map(|y| (0..ow).step_by(tw).map(move |x| (x, y))).collect();
         // A worker's buffers take over 10 MB: few workers, and buffers that are reused.
@@ -377,8 +384,10 @@ impl<'a> Source<'a> {
                     return Ok(Self { photo, pixels: Pixels::Binned, crop, origin: Point::zero(), highlights: Some(highlights) });
                 }
             }
-            let gains = (mosaic.pattern == Pattern::Quad).then(|| photo.gains.get_or_init(|| mosaic.measure_gains()).clone()).flatten();
+            let gains = matches!(mosaic.pattern, Pattern::Quad | Pattern::Nona | Pattern::Hexa).then(|| photo.gains.get_or_init(|| mosaic.measure_gains()).clone()).flatten();
             let mosaic = mosaic.with_gains(gains);
+            let views = (mosaic.pattern == Pattern::Quad).then(|| photo.views.get_or_init(|| mosaic.measure_views()).clone()).flatten();
+            let mosaic = mosaic.with_views(views);
             if photo.crop.d.w / 2 >= out_width
                 && let Some(half) = mosaic.quad_to_bayer()
             {
@@ -676,7 +685,11 @@ pub mod bench {
         let mut mosaic = Mosaic::new(&photo.raw, wb).ok_or("not a mosaic")?;
         let measured = mosaic.measure_gains();
         let largest = measured.as_ref().map_or(0.0, |g| g.largest);
-        if gains { mosaic = mosaic.with_gains(measured); }
+        if gains {
+            mosaic = mosaic.with_gains(measured);
+            let views = mosaic.measure_views();
+            mosaic = mosaic.with_views(views);
+        }
         let [x, y, w, h] = rect;
         let mut out = vec![[0.0; 3]; w * h];
         if binned {
@@ -693,6 +706,12 @@ pub mod bench {
             mosaic.demosaic(&mut Scratch::new(), Rect::new(Point::new(x, y), Dim2::new(w, h)), &mut out);
         }
         Ok((out, largest))
+    }
+
+    /// Turns the network on or off, to compare; false when the device cannot run it.
+    pub fn network(on: bool) -> bool {
+        super::hgf::ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+        super::hgf::available()
     }
 
     /// Turns the learned Quad Bayer step on or off, to compare.
