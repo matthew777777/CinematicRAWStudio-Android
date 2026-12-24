@@ -1,16 +1,16 @@
 {
   "commits": {
-    "encoder": "cfed0e5b62f1ef88950ad8aa5de366503b25fbed",
-    "decoder + tools/common": "da9631c064b172ef1952e746fd721ed48ad3ebf8"
+    "encoder": "f76a4bce4bb034bec017dccd04dce556669346af",
+    "decoder + tools/common": "ed50a1621c74558e564a67a40c712d100a764955"
   },
   "sha256": {
     "encoder/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "encoder/NOTICE": "2429bb18769a7e93e0ba940f4e97239c9ba587b8a164af8d8a260bae208ee46a",
-    "encoder/include/craw/AutoCodec.h": "f0d9d603ee4f8fcb88c6b61c772fa98f70c867c96ee3f378708a4b9ed747cce7",
+    "encoder/include/craw/AutoCodec.h": "a7502383648b721640f7d8dd8c1916ad264d99b73e84c4138fc8ed53e9f8d2e8",
     "encoder/include/craw/CodecNames.h": "5f09490f742977ff833efa688dc3bb66e5cb50b4c555505d085ecc77d127b0d5",
     "encoder/include/craw/Encoder.h": "2fbc9bf0ab9bf909ad4b65e339d4b485f93cec6cc4bedd4f3588b789670d4e2e",
     "encoder/include/craw/Writer.h": "47e83fd656dbafe388187da2525b6e789c0babd04611de6cc8f2ce8ffbff1e38",
-    "encoder/src/AutoCodec.cpp": "e4c4b3dc48d53aa36cacc94daa9c19d120bb658191dcce57b332d39bab47dd51",
+    "encoder/src/AutoCodec.cpp": "6060df9c771c0c547a022b7b66a6cd08ddd58c13706437fc1d02037b6a6e0c70",
     "encoder/src/Crc32c.h": "58e717808d586c93376e3ae542b742841bfa44461f4a5f5534252113dd271fc4",
     "encoder/src/Dense.cpp": "b6e1fc414caefeeeb6e968bdf3b314a285366f87cca9fb5635beeb9946079aff",
     "encoder/src/Dense.h": "7d8f9698c719140e5d2ab3cf5aa9b33c5d20589d76b08942a2d140dbdd7ba0b1",
