@@ -90,9 +90,10 @@ import kotlinx.coroutines.*
                     rate=FrameRate.fromFps(asset.fps)).append(asset,grade=RapidGradeSnapshot(stored.encode()))
             }
             saved=loaded.clips.first().grade.encoded; project=loaded
+            loaded.assets.first().let { com.matthew.crs.Log.i("RapidEditor","opened ${it.name}: ${it.kind} ${it.width}x${it.height}, ${it.fps} fps, ${loaded.frameCount} frames, look ${loaded.clips.first().grade.grade().output}") }
             player=SequencePlayer(context,loaded).also { it.seek(0) }
         } catch(cancelled: CancellationException) { RawPhoto.release(source); throw cancelled } // left while it was still being decoded
-        catch(failure: Exception) { error=failure.message }
+        catch(failure: Exception) { com.matthew.crs.Log.e("RapidEditor","Cannot open $source",failure); error=failure.message }
     }
     LaunchedEffect(saved,project?.id) {
         val current=project
@@ -108,7 +109,7 @@ import kotlinx.coroutines.*
             // A newer edit cancels this effect; that is normal superseding,
             // not a failed save. Only real failures are shown.
             catch(cancelled: CancellationException) { throw cancelled }
-            catch(failure: Exception) { error="Cannot save grade: ${failure.message}" }
+            catch(failure: Exception) { com.matthew.crs.Log.e("RapidEditor","Cannot save the grade of $source",failure); error="Cannot save grade: ${failure.message}" }
         } else if(source==null) {
             try {
                 chart=withContext(Dispatchers.IO) { RapidComputeSession(128,72).use { compute ->
@@ -116,7 +117,7 @@ import kotlinx.coroutines.*
                     compute.render(grade,RapidSourceMetadata(true,6504.0,0.0))
                 } }
             } catch(cancelled: CancellationException) { throw cancelled }
-            catch(failure: Exception) { error=failure.message }
+            catch(failure: Exception) { com.matthew.crs.Log.e("RapidEditor","Cannot open $source",failure); error=failure.message }
         }
     }
     LaunchedEffect(ExportQueue.running) { if(ExportQueue.running)player?.releaseForExport() else player?.let {it.seek(it.index)} }
@@ -135,7 +136,7 @@ import kotlinx.coroutines.*
                 PhotoLibrary.fromTake(context,take,p.name,sample.sourceFrame,grade)
             } }
             extracting=false
-            made.onSuccess(open).onFailure { android.widget.Toast.makeText(context,"Cannot open this frame as a photo: ${it.message}",android.widget.Toast.LENGTH_LONG).show() }
+            made.onSuccess(open).onFailure { com.matthew.crs.Log.e("RapidEditor","Cannot open frame $at as a photo",it); android.widget.Toast.makeText(context,"Cannot open this frame as a photo: ${it.message}",android.widget.Toast.LENGTH_LONG).show() }
         }
     }
     tools.Sync(grade)
@@ -162,7 +163,7 @@ import kotlinx.coroutines.*
                         if(uri==null) { player?.let { it.seek(it.index) }; return@rememberLauncherForActivityResult }
                         saving=true
                         stillScope.launch {
-                            val result=withContext(Dispatchers.IO) { runCatching { FrameStills.save(context,p,stillFrame,stillOptions.copy(format=format),uri) }
+                            val result=withContext(Dispatchers.IO) { runCatching { FrameStills.save(context,p,stillFrame,stillOptions.copy(format=format),uri) }.onFailure { com.matthew.crs.Log.e("RapidEditor","Cannot save the still $format",it) }
                                 .onFailure { runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver,uri) } } }
                             saving=false; player?.let { it.seek(it.index) }
                             android.widget.Toast.makeText(context,result.fold({ size -> savedMessage(p,format,size) },{ "Cannot save: ${it.message}" }),android.widget.Toast.LENGTH_LONG).show()

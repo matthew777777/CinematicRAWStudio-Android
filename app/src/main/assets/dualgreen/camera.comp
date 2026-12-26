@@ -52,7 +52,7 @@ float normIdx(int idx, int q) {
     uint uu = uint(idx);
     uint word = codes[uu >> 1u];
     uint code = ((uu & 1u) == 0u) ? (word & 0xFFFFu) : (word >> 16u);
-    return clamp(fma(float(code), u.cInvRange[q], u.cNormBias[q]),0.0,1.0);
+    return clamp(fma(float(code), u.cInvRange[q], u.cNormBias[q]), 0.0, 4.0);
 }
 
 // Edge path: mirror into range first (phase preserving), then unpack.

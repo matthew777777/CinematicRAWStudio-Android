@@ -264,7 +264,7 @@ import kotlinx.coroutines.*
             Text(photo.name, style = MaterialTheme.typography.titleMedium)
             val found = info
             if (found == null) { Text("Reading photo…", Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant); return@Column }
-            found.onFailure { Text(it.message ?: "Cannot read this photo", Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error) }
+            found.onFailure { LaunchedEffect(it) { com.matthew.crs.Log.w("Photos", "Cannot read a photo", it) }; Text(it.message ?: "Cannot read this photo", Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error) }
             found.onSuccess { i ->
                 SheetGroup("PICTURE")
                 SheetRow("Resolution", "${i.width} × ${i.height} (%.1f MP)".format(i.megapixels))

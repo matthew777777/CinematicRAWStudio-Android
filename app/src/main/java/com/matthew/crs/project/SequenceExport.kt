@@ -326,7 +326,7 @@ internal class CodecSink(private val codec: MediaCodec, file: File, private val 
                         val bytes = ByteArray(csd.remaining()); csd.get(bytes)
                         val depths = HevcBitstream.bitDepth(bytes)
                         check(depths.first == 10 && depths.second == 10) { "Encoder output is ${depths.first}/${depths.second}-bit; refusing an 8-bit fallback" }
-                        android.util.Log.i("CRSExport", "Verified HEVC SPS: 10-bit luma and chroma")
+                        com.matthew.crs.Log.i("CRSExport", "Verified HEVC SPS: 10-bit luma and chroma")
                     }
                     track = muxer.addTrack(format); muxer.start(); started = true
                 }

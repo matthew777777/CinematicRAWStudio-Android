@@ -81,7 +81,7 @@ fun CinemaDngPanel(uris: List<Uri>, onDismiss: () -> Unit) {
                 }
                 queued = true
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = failure.message ?: "Cannot prepare CinemaDNG conversion" }
+            catch (failure: Exception) { com.matthew.crs.Log.w("CRSExport", "Failed", failure); error = failure.message ?: "Cannot prepare CinemaDNG conversion" }
             finally { busy = false }
         }
     }

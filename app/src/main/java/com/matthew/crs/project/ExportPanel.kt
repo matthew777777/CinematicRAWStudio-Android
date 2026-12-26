@@ -41,7 +41,7 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
         withContext(Dispatchers.IO) { ExportQueue.load(context) }
         try { if (prepare != null) project = withContext(Dispatchers.IO) { prepare() }.validated() }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { failure = error.message ?: "Cannot prepare export" }
+        catch (error: Exception) { com.matthew.crs.Log.w("ExportPanel", "Failed", error); failure = error.message ?: "Cannot prepare export" }
     }
     val destination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
         val snapshot = project
@@ -55,7 +55,7 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                     .putInt("bitrate", settings.bitrateMbps).putBoolean("audio", settings.audio).apply()
                 queued = true
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { failure = error.message ?: "Cannot queue export" }
+            catch (error: Exception) { com.matthew.crs.Log.w("ExportPanel", "Failed", error); failure = error.message ?: "Cannot queue export" }
             finally { submitting = false }
         }
     }

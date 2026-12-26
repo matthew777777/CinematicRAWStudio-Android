@@ -1210,6 +1210,7 @@ impl AllAdjustments {
         self.global._pad_end2 = mode as f32;
         Ok(())
     }
+    pub fn crs_output(&self) -> u32 { self.global._pad_end2 as u32 }
     /// Log encoding fed to a scene-referred LUT: 0 V-Log (upstream), 1 S-Log3, 2 LogC3.
     pub fn set_crs_lut_input(&mut self, mode: u32) -> Result<(), &'static str> {
         if mode > 2 { return Err("Unknown LUT input encoding"); }

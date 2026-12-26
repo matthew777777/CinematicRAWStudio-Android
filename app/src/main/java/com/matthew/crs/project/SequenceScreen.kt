@@ -48,7 +48,7 @@ fun SequenceScreen(id: String, onBack: () -> Unit) {
     LaunchedEffect(id) {
         try { loaded = withContext(Dispatchers.IO) { ProjectStore.load(context, id) } }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message ?: "Cannot open project" }
+        catch (failure: Exception) { com.matthew.crs.Log.w("SequenceScreen", "Failed", failure); error = failure.message ?: "Cannot open project" }
     }
     val initial = loaded
     if (initial == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -107,7 +107,7 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                 s.selectedId = s.project.clips.lastOrNull { if (audio) it.trackId == audioTarget else s.project.track(it.trackId).kind == TrackKind.VIDEO }?.id
                 inspect = true
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { s.error = failure.message ?: "Cannot import media" }
+            catch (failure: Exception) { com.matthew.crs.Log.w("SequenceScreen", "Failed", failure); s.error = failure.message ?: "Cannot import media" }
             finally { s.importing = false }
         }
     }
@@ -128,7 +128,7 @@ private fun SequenceEditor(s: ProjectSession, onBack: () -> Unit) {
                     s.edit { project -> project.copy(assets = project.assets.filterNot { it.id == old.id } + replacement,
                         clips = project.clips.map { if (it.assetId == old.id) it.copy(assetId = replacement.id) else it }) }
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { s.error = failure.message ?: "Cannot relink source" }
+                catch (failure: Exception) { com.matthew.crs.Log.w("SequenceScreen", "Failed", failure); s.error = failure.message ?: "Cannot relink source" }
                 finally { s.importing = false; relink = null }
             }
         }

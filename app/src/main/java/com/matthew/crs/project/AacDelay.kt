@@ -69,7 +69,7 @@ object AacDelay {
             for(i in 1024 until 2048 step 4) {a+=reference[i].toDouble()*reference[i];b+=decoded[(i+delay)*2].toDouble()*decoded[(i+delay)*2]}
             check(best/sqrt(a*b)>0.7) { "AAC timing calibration is inconclusive" }
             prefs.edit().putInt(key,delay).apply()
-            android.util.Log.i("CRSExport","Calibrated AAC priming: $delay samples ($encoder)")
+            com.matthew.crs.Log.i("CRSExport","Calibrated AAC priming: $delay samples ($encoder)")
             return delay
         } finally {encoded.delete();wav.delete()}
     }

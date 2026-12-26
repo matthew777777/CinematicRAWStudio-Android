@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
     // Pipelines compiled while editing (LUTs, masks, export) join the disk cache.
     override fun onStop() {
         super.onStop()
+        Log.i("MainActivity", "in the background")
         Thread { RapidComputeSession.savePipelineCache() }.start()
     }
 
@@ -101,7 +102,7 @@ class MainActivity : ComponentActivity() {
         // Opt-in stage diagnostics for adb profiling (--ez crs_timing true).
         PipelineTiming.enabled = intent?.getBooleanExtra("crs_timing", false) == true
         SurfacePreview.enabled = intent?.getBooleanExtra("crs_surface", true) != false
-        if (PipelineTiming.enabled) android.util.Log.i("PipelineTiming", "enabled=true")
+        if (PipelineTiming.enabled) com.matthew.crs.Log.i("PipelineTiming", "enabled=true")
         AppTheme.load(this)
         AppTheme.applyToSystem(this)
         super.onCreate(savedInstanceState)
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
         }
         hideSystemBars()
         ExportQueue.load(this)
+        Log.i("MainActivity", "created, action=${intent?.action} type=${intent?.type} surface=${SurfacePreview.enabled} restored=${savedInstanceState != null}")
         setContent {
             StudioTheme {
                 var rapidPreview by rememberSaveable { mutableStateOf(intent.getBooleanExtra("rapidraw_editor_preview", false)) }
@@ -210,6 +212,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 com.matthew.crs.project.CompactOriginalRemovalPrompt()
+                CrashLogPrompt()
             }
         }
     }

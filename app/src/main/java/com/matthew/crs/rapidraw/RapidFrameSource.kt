@@ -38,7 +38,7 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
     private fun decodeInto(slot: Slot,index: Int,threads: Int=0) {
         slot.frameIndex=-1
         if(info.rgb) {
-            slot.neutral=clip.decodeRgb(index,slot.buffer) ?: error("Cannot decode recorded RGB frame ${index+1}")
+            slot.neutral=clip.decodeRgb(index,slot.buffer,threads) ?: error("Cannot decode recorded RGB frame ${index+1}")
             slot.params=null
         } else {
             val frame=clip.decodeToBlob(index,slot.buffer,span,threads) ?: error("Cannot decode frame ${index+1}")

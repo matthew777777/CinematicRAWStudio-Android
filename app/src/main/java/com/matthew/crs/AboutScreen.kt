@@ -24,12 +24,13 @@ private data class Component(val name: String, val use: String, val license: Str
 private val COMPONENTS = listOf(
     Component("RapidRAW", "Vulkan grading engine · github.com/CyberTimon/RapidRAW", "AGPL-3.0", "rapidraw-AGPL-3.0.txt"),
     Component("Cinematic RAW Studio", "This app", "GPL-3.0-or-later", "GPL-3.0.txt"),
-    Component("RawLens", "DualGreen Vulkan demosaic", "GPL-3.0", "GPL-3.0.txt"),
+    Component("RawLens", "DualGreen Vulkan demosaic, highlight recovery network", "GPL-3.0", "GPL-3.0.txt"),
     Component("CinematicRAWStudio CRAW encoder and decoder", ".CRAW reading and decoding", "Apache-2.0", "Apache-2.0.txt"),
     Component("CRAW notices", "Required notices of the CRAW libraries", "Apache-2.0 NOTICE", "CRAW-NOTICE.txt"),
     Component("rawler (dnglab)", "Reading camera RAW photos · github.com/dnglab/dnglab", "LGPL-2.1", "rawler-LGPL-2.1.txt"),
     Component("libjpeg-turbo", "JPEG export · based in part on the work of the Independent JPEG Group", "IJG, BSD-3-Clause, zlib", "libjpeg-turbo-LICENSE.md"),
     Component("libjxl", "JPEG XL export, with Highway, Brotli and skcms", "BSD-3-Clause", "libjxl-LICENSE.txt"),
+    Component("GoPro CineForm SDK", "Code tables of the CineForm video decoder · github.com/gopro/cineform-sdk", "Apache-2.0", "Apache-2.0.txt"),
     Component("OpenColorIO ACES 2.0", "Reference SDR 100-nit Rec.709 / sRGB output transform", "BSD-3-Clause", "ocio-aces2.txt"),
     Component("Google Filament AgX", "AgX Base display transform", "Apache-2.0", "Apache-2.0.txt"),
 )
@@ -57,6 +58,9 @@ fun AboutSheet(onDismiss: () -> Unit) {
                             shape = SegmentedButtonDefaults.itemShape(i, ThemeMode.entries.size)) { Text(m.title, fontSize = 12.sp, maxLines = 1) }
                     }
                 }
+                Text("DIAGNOSTICS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
+                LogSettings()
                 Text("LICENCES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
             }

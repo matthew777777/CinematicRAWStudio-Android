@@ -25,7 +25,7 @@ class ProjectSession(private val context: Context, initial: SequenceProject) : A
             for (snapshot in saves) {
                 try { ProjectStore.save(context, snapshot); if (project == snapshot) saved = true }
                 catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { error = "Project could not be saved: ${failure.message}" }
+                catch (failure: Exception) { com.matthew.crs.Log.w("ProjectSession", "Failed", failure); error = "Project could not be saved: ${failure.message}" }
             }
         }.invokeOnCompletion { scope.cancel() }
         player.seek(0)
@@ -43,7 +43,7 @@ class ProjectSession(private val context: Context, initial: SequenceProject) : A
             if (!gesture || !gestureRecorded) { undo.add(project); if (undo.size > 80) undo.removeAt(0); gestureRecorded = gesture }
             redo.clear()
             apply(next)
-        } catch (failure: Exception) { error = failure.message ?: "Cannot apply this edit" }
+        } catch (failure: Exception) { com.matthew.crs.Log.w("ProjectSession", "Failed", failure); error = failure.message ?: "Cannot apply this edit" }
     }
     private fun apply(next: SequenceProject) {
         project = next; saved = false; player.update(next); saves.trySend(next)

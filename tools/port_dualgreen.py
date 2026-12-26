@@ -11,12 +11,15 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 REF = ROOT / "third_party/dualgreen-reference"
 OUT = ROOT / "app/src/main/assets/dualgreen"
-NDK = "27.0.12077973"
+NDK = "30.0.16248370"
+# Rebuilt highlights go above the sensor's clip level (kHeadroom in app/src/main/cpp/bayer_prepare.h).
+HEADROOM = "4.0"
 
 
 def section(text, first, last):
@@ -27,6 +30,13 @@ def section(text, first, last):
 def replace(text, old, new):
     assert text.count(old) == 1, old
     return text.replace(old, new)
+
+
+def headroom(text, count):
+    """The pinned passes cut samples at the clip level."""
+    text, first = re.subn(r"(u\.cNormBias\[q\]\)|k\.x, k\.y\)|clamp\(g), ?0\.0, ?1\.0\)", rf"\1, 0.0, {HEADROOM})", text)
+    assert first == count, first
+    return text
 
 
 def glslc():
@@ -49,6 +59,7 @@ def main():
     # Naga has no SPIR-V specialization constants here: fix the one path used.
     green = replace((REF / "vf_dualgreen.comp").read_text(),
                     "layout(constant_id = 0) const int DG_PATH = 0;", "const int DG_PATH = 0;")
+    green = headroom(green, 4)
     moire = (REF / "vf_dg_moire.comp").read_text()
     colour = (REF / "vf_mhcyuv.comp").read_text()
     camera = ("// SPDX-License-Identifier: GPL-3.0-or-later\n"
@@ -71,6 +82,7 @@ def main():
     imageStore(cameraRgb, s, vec4(clamp(rgb, vec3(0.0), vec3(OUTPUT_CLAMP_HI)), 1.0));
 }
 """)
+    camera = headroom(camera, 1)
     for name, text in {"green.comp": green, "moire.comp": moire, "camera.comp": camera}.items():
         target = OUT / name
         if args.check:

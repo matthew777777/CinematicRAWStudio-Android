@@ -117,7 +117,17 @@ pub fn shader_features(adjustments: &AllAdjustments) -> u32 {
     features
 }
 
-pub fn output_shader_source(precision: RenderOutputPrecision) -> String {
+/// CRS: the grading shader with ACES 2.0 as its only output transform.
+fn aces_shader_source(source: &str) -> String {
+    let transform = "fn display_transform(c: vec3<f32>) -> vec3<f32> {";
+    assert!(source.contains(transform));
+    format!(
+        "{}\n{transform} return srgb_display_to_working(crs_aces2(WORKING_TO_SRGB * c)); }}\n",
+        source.replace(transform, "fn crs_other_transforms(c: vec3<f32>) -> vec3<f32> {")
+    )
+}
+
+pub fn output_shader_source(precision: RenderOutputPrecision, aces: bool) -> String {
     let source = with_shader_prelude(&format!(
         "{}{}{}\n{}",
         agx().shader_constants(),
@@ -125,6 +135,7 @@ pub fn output_shader_source(precision: RenderOutputPrecision) -> String {
         include_str!("shaders/shader.wgsl"),
         include_str!("shaders/lut.wgsl")
     ));
+    let source = if aces { aces_shader_source(&source) } else { source };
     match precision {
         RenderOutputPrecision::EightBit => source,
         RenderOutputPrecision::SixteenBit => source
@@ -177,6 +188,8 @@ pub struct GpuPipelines {
     pub main_shader_module: wgpu::ShaderModule,
     pub main_pipeline_layout: wgpu::PipelineLayout,
     pub specialized_pipelines: SpecializedPipelines,
+    /// CRS: the ACES 2.0 shader, compiled when that look is first rendered.
+    pub aces_pipelines: std::sync::Mutex<HashMap<RenderOutputPrecision, (wgpu::ComputePipeline, wgpu::ShaderModule)>>,
     pub main_bgl_entries: Vec<wgpu::BindGroupLayoutEntry>,
     pub sixteen_bit_pipeline: std::sync::OnceLock<HighPrecisionPipeline>,
     pub float_pipeline: std::sync::OnceLock<HighPrecisionPipeline>,
@@ -376,7 +389,7 @@ impl GpuPipelines {
         let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Image Processing Shader"),
             source: wgpu::ShaderSource::Wgsl(
-                output_shader_source(RenderOutputPrecision::EightBit).into(),
+                output_shader_source(RenderOutputPrecision::EightBit, false).into(),
             ),
         });
 
@@ -601,6 +614,7 @@ impl GpuPipelines {
             main_shader_module,
             main_pipeline_layout,
             specialized_pipelines: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            aces_pipelines: Default::default(),
             main_bgl_entries: bind_group_layout_entries,
             sixteen_bit_pipeline: std::sync::OnceLock::new(),
             float_pipeline: std::sync::OnceLock::new(),
@@ -1711,10 +1725,47 @@ impl GpuProcessor {
         Ok(Some(entry))
     }
 
+    fn aces_pipeline(
+        &self,
+        precision: RenderOutputPrecision,
+        layout: &wgpu::PipelineLayout,
+    ) -> (wgpu::ComputePipeline, wgpu::ShaderModule) {
+        let mut pipelines = self
+            .pipelines
+            .aces_pipelines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pipelines
+            .entry(precision)
+            .or_insert_with(|| {
+                log::info!("building the ACES 2.0 pipeline, {precision:?}");
+                let device = &self.context.device;
+                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("ACES 2.0 Image Processing Shader"),
+                    source: wgpu::ShaderSource::Wgsl(output_shader_source(precision, true).into()),
+                });
+                let high = [("HIGH_PRECISION_OUTPUT", 1.0)];
+                let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("ACES 2.0 Compute Pipeline"),
+                    layout: Some(layout),
+                    module: &shader,
+                    entry_point: Some("main"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: if precision.is_high() { &high } else { &[] },
+                        ..Default::default()
+                    },
+                    cache: crate::render::pipeline_cache(),
+                });
+                (pipeline, shader)
+            })
+            .clone()
+    }
+
     fn main_pipeline_for(
         &self,
         precision: RenderOutputPrecision,
         features: u32,
+        aces: bool,
     ) -> wgpu::ComputePipeline {
         let (generic, shader, layout) = if precision.is_high() {
             let hp = self.high_precision_pipeline(precision);
@@ -1726,11 +1777,16 @@ impl GpuProcessor {
                 &self.pipelines.main_pipeline_layout,
             )
         };
+        let aces_variant = aces.then(|| self.aces_pipeline(precision, layout));
+        let (generic, shader) = aces_variant
+            .as_ref()
+            .map_or((generic, shader), |(pipeline, shader)| (pipeline, shader));
         if features == ALL_SHADER_FEATURES {
             return generic.clone();
         }
 
-        let key = (precision, features);
+        // The features use the low bits only.
+        let key = (precision, features | (aces as u32) << 31);
         let mut pipelines = self
             .pipelines
             .specialized_pipelines
@@ -1831,7 +1887,7 @@ impl GpuProcessor {
             });
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("High Precision Image Processing Shader"),
-                source: wgpu::ShaderSource::Wgsl(output_shader_source(precision).into()),
+                source: wgpu::ShaderSource::Wgsl(output_shader_source(precision, false).into()),
             });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("High Precision Compute Pipeline"),
@@ -1959,7 +2015,11 @@ impl GpuProcessor {
         let output_pipeline = if request.hsl_probe {
             self.hsl_probe_pipeline().clone()
         } else {
-            self.main_pipeline_for(output_precision, features)
+            self.main_pipeline_for(
+                output_precision,
+                features,
+                request.adjustments.crs_output() == 2,
+            )
         };
         let (output_bgl, output_tile_texture, output_tile_view, bytes_per_pixel) =
             if let Some(high_precision_tile) = &high_precision_tile {

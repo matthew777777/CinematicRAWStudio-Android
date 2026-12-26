@@ -42,7 +42,7 @@ Android editor. The port is **not feature complete**.
 | RAW vertical stripes, bad pixels, search method, chroma smooth, pattern noise | Present. Bad-pixel interpolation is stored/applied but not selectable. Chroma smooth enum is corrected to its actual labeled size. |
 | User RAW black/white override | Metadata normalization present; no manual override controls. |
 | Focus/map pixels, dual ISO, dark frames, deflicker | Not offered. Several are Canon/MLV-specific; not equivalent to grading controls. |
-| Binned RGB takes | Shared MLV-App receipt grading remains limited to Bayer/GPU takes; RGB takes use the basic CPU developer. |
+| Binned RGB takes | Graded by the same RapidRAW engine as Bayer takes; only the demosaic is skipped. |
 | Debayer method menu | Replaced by the RawLens Packed RCD path for Bayer takes. |
 | Stretch/framing/rotation/stabilization controls | Not ported from MLV-App. Timeline cuts/scaling are separate app features. |
 | Three-way correction | Upstream header itself marks this API as not doing anything; not counted as a working missing tool. |

@@ -99,8 +99,7 @@ def mobile_shader(text):
     # Retained output transforms take linear sRGB and return encoded sRGB.
     text = replace(text, "fn display_transform(c: vec3<f32>) -> vec3<f32> {", f"""fn display_transform(c: vec3<f32>) -> vec3<f32> {{
     if (adjustments.global.{OUTPUT} == 3.0) {{ return srgb_display_to_working(linear_to_srgb(c)); }}
-    if (adjustments.global.{OUTPUT} == 1.0) {{ return srgb_display_to_working(crs_filament_agx(WORKING_TO_SRGB * c)); }}
-    if (adjustments.global.{OUTPUT} == 2.0) {{ return srgb_display_to_working(crs_aces2(WORKING_TO_SRGB * c)); }}""")
+    if (adjustments.global.{OUTPUT} == 1.0) {{ return srgb_display_to_working(crs_filament_agx(WORKING_TO_SRGB * c)); }}""")
     text = replace(text, "linear_to_vlog(WORKING_TO_SRGB * composite_rgb_linear)", "crs_lut_encode(composite_rgb_linear)")
     log_input = LOG_INPUT.replace("SGAMUT3_CINE)", gamut_matrix([(0.766, 0.275), (0.225, 0.800), (0.089, -0.087)]) + ")").replace(
         "<f32>(AWG3)", "<f32>(" + gamut_matrix([(0.6840, 0.3130), (0.2210, 0.8480), (0.0861, -0.1020)]) + ")")
@@ -338,6 +337,98 @@ DENOISE_CHECK = r'''    /// CRS: builds each pipeline of `group` alone on `devic
 '''
 DENOISE_GATE = ('        let profile = self.noise_profile(input)?;\n', "        // CRS: a driver that refuses noise reduction's pipelines loses the device; then it is left out.\n        if !crate::render::denoise_supported() {\n            return Ok(None);\n        }\n        let profile = self.noise_profile(input)?;\n")
 
+# ACES 2.0 is a shader of its own. With every look in one shader the Adreno driver of
+# the Snapdragon 8 Elite (Android 16) cannot link it and the device is lost, whichever
+# look is chosen; without ACES the shader also compiles about five times faster.
+ACES = [
+    ("pub fn output_shader_source(precision: RenderOutputPrecision) -> String {\n",
+     """/// CRS: the grading shader with ACES 2.0 as its only output transform.
+fn aces_shader_source(source: &str) -> String {
+    let transform = "fn display_transform(c: vec3<f32>) -> vec3<f32> {";
+    assert!(source.contains(transform));
+    format!(
+        "{}\\n{transform} return srgb_display_to_working(crs_aces2(WORKING_TO_SRGB * c)); }}\\n",
+        source.replace(transform, "fn crs_other_transforms(c: vec3<f32>) -> vec3<f32> {")
+    )
+}
+
+pub fn output_shader_source(precision: RenderOutputPrecision, aces: bool) -> String {
+"""),
+    ("    match precision {\n        RenderOutputPrecision::EightBit => source,\n",
+     "    let source = if aces { aces_shader_source(&source) } else { source };\n    match precision {\n        RenderOutputPrecision::EightBit => source,\n"),
+    ("output_shader_source(RenderOutputPrecision::EightBit).into()", "output_shader_source(RenderOutputPrecision::EightBit, false).into()"),
+    ("output_shader_source(precision).into()", "output_shader_source(precision, false).into()"),
+    ("    pub specialized_pipelines: SpecializedPipelines,\n",
+     "    pub specialized_pipelines: SpecializedPipelines,\n    /// CRS: the ACES 2.0 shader, compiled when that look is first rendered.\n"
+     "    pub aces_pipelines: std::sync::Mutex<HashMap<RenderOutputPrecision, (wgpu::ComputePipeline, wgpu::ShaderModule)>>,\n"),
+    ("            specialized_pipelines: Arc::new(std::sync::Mutex::new(HashMap::new())),\n",
+     "            specialized_pipelines: Arc::new(std::sync::Mutex::new(HashMap::new())),\n            aces_pipelines: Default::default(),\n"),
+    ("""    fn main_pipeline_for(
+        &self,
+        precision: RenderOutputPrecision,
+        features: u32,
+    )""", """    fn aces_pipeline(
+        &self,
+        precision: RenderOutputPrecision,
+        layout: &wgpu::PipelineLayout,
+    ) -> (wgpu::ComputePipeline, wgpu::ShaderModule) {
+        let mut pipelines = self
+            .pipelines
+            .aces_pipelines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pipelines
+            .entry(precision)
+            .or_insert_with(|| {
+                log::info!("building the ACES 2.0 pipeline, {precision:?}");
+                let device = &self.context.device;
+                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("ACES 2.0 Image Processing Shader"),
+                    source: wgpu::ShaderSource::Wgsl(output_shader_source(precision, true).into()),
+                });
+                let high = [("HIGH_PRECISION_OUTPUT", 1.0)];
+                let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("ACES 2.0 Compute Pipeline"),
+                    layout: Some(layout),
+                    module: &shader,
+                    entry_point: Some("main"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: if precision.is_high() { &high } else { &[] },
+                        ..Default::default()
+                    },
+                    cache: crate::render::pipeline_cache(),
+                });
+                (pipeline, shader)
+            })
+            .clone()
+    }
+
+    fn main_pipeline_for(
+        &self,
+        precision: RenderOutputPrecision,
+        features: u32,
+        aces: bool,
+    )"""),
+    ("""        if features == ALL_SHADER_FEATURES {
+            return generic.clone();
+        }
+
+        let key = (precision, features);
+""", """        let aces_variant = aces.then(|| self.aces_pipeline(precision, layout));
+        let (generic, shader) = aces_variant
+            .as_ref()
+            .map_or((generic, shader), |(pipeline, shader)| (pipeline, shader));
+        if features == ALL_SHADER_FEATURES {
+            return generic.clone();
+        }
+
+        // The features use the low bits only.
+        let key = (precision, features | (aces as u32) << 31);
+"""),
+    ("self.main_pipeline_for(output_precision, features)",
+     f"self.main_pipeline_for(\n                output_precision,\n                features,\n                request.adjustments.crs_output() == 2,\n            )"),
+]
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -371,6 +462,8 @@ use crate::render::{GpuContext, GpuImageEntry, Lut};
     # The Snapdragon 8 Elite driver refuses dn_hard4/dn_wiener4 and loses the device: render.rs checks the pipelines on a device of its own first.
     files["rapid_compute.rs"] = replace(files["rapid_compute.rs"], "    fn compiled(\n", DENOISE_CHECK + "    fn compiled(\n")
     files["renderer.rs"] = replace(files["renderer.rs"], DENOISE_GATE[0], DENOISE_GATE[1])
+    for old, new in ACES:
+        files["renderer.rs"] = replace(files["renderer.rs"], old, new)
     for name in ("guided", "blur", "lut", "compute_common", "light_effects", "denoise", "pixelate"):
         files[f"shaders/{name}.wgsl"] = read(f"shaders/{name}.wgsl")
     files["shaders/shader.wgsl"] = (OUT / "output_transforms.wgsl").read_text() + "\n" + mobile_shader(read("shaders/shader.wgsl"))

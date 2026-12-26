@@ -55,6 +55,37 @@ fn error_scope_lock() -> std::sync::MutexGuard<'static, ()> {
     ERROR_SCOPES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Sends warnings of this library and of wgpu to the Android log; without it a
+/// driver's refusal is only seen later, as an unrelated invalid texture.
+/// Building with CRS_GPU_TRACE=1 also logs every GPU object as it is made.
+#[cfg(target_os = "android")]
+fn install_log() {
+    #[link(name = "log")]
+    unsafe extern "C" { fn __android_log_write(priority: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32; }
+    struct AndroidLog;
+    impl log::Log for AndroidLog {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            metadata.level() <= if metadata.target().starts_with("crs_") { log::Level::Info }
+                else if matches!(option_env!("CRS_GPU_TRACE"), Some("1")) && metadata.target().starts_with("wgpu_core::device") { log::Level::Trace }
+                else if metadata.target().starts_with("naga") { log::Level::Error } // it warns about every RelaxedPrecision
+                else { log::Level::Warn }
+        }
+        fn log(&self, record: &log::Record) {
+            if !self.enabled(record.metadata()) { return; }
+            let priority = match record.level() { log::Level::Error => 6, log::Level::Warn => 5, log::Level::Info => 4, _ => 3 };
+            if let Ok(text) = std::ffi::CString::new(format!("{}: {}", record.target(), record.args()).replace('\0', " ")) {
+                unsafe { __android_log_write(priority, c"CRSGpu".as_ptr(), text.as_ptr()); }
+            }
+        }
+        fn flush(&self) {}
+    }
+    if log::set_logger(&AndroidLog).is_ok() {
+        log::set_max_level(if matches!(option_env!("CRS_GPU_TRACE"), Some("1")) { log::LevelFilter::Trace } else { log::LevelFilter::Info });
+    }
+}
+#[cfg(not(target_os = "android"))]
+fn install_log() {}
+
 /// One device per process: creating an adapter/device and translating +
 /// compiling every shader on each session made the first frame of every
 /// editor open take seconds. Sessions share the context (and its lazily
@@ -62,6 +93,7 @@ fn error_scope_lock() -> std::sync::MutexGuard<'static, ()> {
 static SHARED_CONTEXT: OnceLock<Result<GpuContext, String>> = OnceLock::new();
 fn shared_context() -> Result<GpuContext, String> {
     SHARED_CONTEXT.get_or_init(|| {
+        install_log();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: if cfg!(target_os="android") { wgpu::Backends::VULKAN } else { wgpu::Backends::PRIMARY },
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -77,6 +109,9 @@ fn shared_context() -> Result<GpuContext, String> {
             required_features: if cacheable { wgpu::Features::PIPELINE_CACHE } else { wgpu::Features::empty() },
             ..Default::default()
         })).map_err(|e| e.to_string())?;
+        log::info!("{adapter_name}, driver {}", adapter.get_info().driver_info);
+        device.on_uncaptured_error(Arc::new(|error: wgpu::Error| log::error!("GPU error: {error}")));
+        device.set_device_lost_callback(|reason, message| log::error!("GPU device lost ({reason:?}): {message}"));
         let pipeline_cache = cacheable.then(|| {
             let data = pipeline_cache_file(&adapter).and_then(|path| std::fs::read(path).ok());
             // SAFETY: the data was written by get_data on this adapter/driver (the
@@ -103,6 +138,7 @@ pub(crate) fn denoise_supported() -> bool { denoise_status().is_ok() }
 fn denoise_status() -> &'static Result<(), String> {
     DENOISE.get_or_init(|| {
         let context = shared_context()?;
+        log::info!("checking whether the driver takes noise reduction");
         let file = pipeline_cache_file(&context.adapter).map(|path| path.with_extension("denoise"));
         if let Some(path) = &file {
             match std::fs::read_to_string(path).as_deref() {
@@ -350,6 +386,7 @@ impl RapidRenderer {
         let adapter_name=context.adapter_name.clone();
         let _error_scopes=error_scope_lock();
         let scope=context.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        if context.pipelines.get().is_none() { log::info!("building the grading pipelines"); }
         let processor=GpuProcessor::new(context.clone(),width,height)?;
         if let Some(error)=pollster::block_on(scope.pop()) {return Err(error.to_string());}
         Ok(Self { adapter_name,context,processor,input:None,next_id:1,noise_key:0,width,height,camera_source:None,demosaic:None,resources:Default::default(),delivery:std::sync::Mutex::new(None),surface:std::sync::Mutex::new(None) })
@@ -563,6 +600,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         let config = wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format,
             width: 1, height: 1, desired_maximum_frame_latency: 2, present_mode,
             alpha_mode: wgpu::CompositeAlphaMode::Auto, view_formats: vec![] };
+        log::info!("preview surface attached: {format:?}, {present_mode:?}");
         *guard = Some(SurfaceState { surface, config, desired: (0, 0), pipeline: None, bind_layout: None, uniforms: None, lut: None, lut_sampler: None, lut_mode: 0, swap_rb, linearize, window });
         Ok(())
     }
@@ -617,6 +655,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         let want_mode = if mode == 1 { 1 } else { 2 };
         if state.lut.is_none() || (mode == 1 || mode == 2) && state.lut_mode != want_mode {
             let function = if want_mode == 1 { "crs_filament_agx" } else { "crs_aces2" };
+            log::info!("baking the preview table of {function}");
             state.lut = Some(generate_transform_lut(&self.context, function));
             state.lut_mode = want_mode;
         }
@@ -715,7 +754,9 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
 }
 
 thread_local! {static LAST_ERROR:std::cell::RefCell<String>=const {std::cell::RefCell::new(String::new())};}
-pub(crate) fn fail(error:String)->i32 {LAST_ERROR.with(|slot|*slot.borrow_mut()=error);-1}
+pub(crate) fn fail(error:String)->i32 {
+    log::warn!("{error}");
+    LAST_ERROR.with(|slot|*slot.borrow_mut()=error);-1}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crs_rapidraw_last_error(output:*mut u8,capacity:usize)->usize {
     LAST_ERROR.with(|slot|{let error=slot.borrow();let length=error.len().min(capacity);

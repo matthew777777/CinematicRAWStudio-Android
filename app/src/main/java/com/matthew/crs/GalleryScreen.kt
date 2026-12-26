@@ -163,12 +163,12 @@ internal fun loadCard(context: Context, take: Take): TakeCard {
 /** The first frame with its log taken out, as the editor shows it ungraded. */
 private fun videoCard(context: Context, uri: Uri): TakeCard {
     val asset = runCatching { com.matthew.crs.project.ProjectMedia.importVideo(context, uri) }
-        .onFailure { android.util.Log.w("Gallery", "Cannot read video $uri", it) }.getOrNull() ?: return TakeCard(null, null)
+        .onFailure { com.matthew.crs.Log.w("Gallery", "Cannot read video $uri", it) }.getOrNull() ?: return TakeCard(null, null)
     val probe = com.matthew.crs.project.EncodedVideoSource.probe(context, uri, asset.name)
     val info = ClipInfo(asset.width, asset.height, asset.frames, asset.fps, false, "", 0, 0.0,
         if (asset.hasAudio) 48000 else 0, 2, 16, 0, false, bitDepth = probe.bits, video = probe.codec)
     val picture = runCatching { com.matthew.crs.project.EncodedVideoSource(context, asset, proxy = true, proxyEdge = 640).use { it.picture(0) } }
-        .onFailure { android.util.Log.w("Gallery", "Cannot decode video $uri", it) }.getOrNull()
+        .onFailure { com.matthew.crs.Log.w("Gallery", "Cannot decode video $uri", it) }.getOrNull()
     return TakeCard(picture, info)
 }
 
@@ -358,8 +358,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                     val keys = selected; selected = emptySet()
                     scope.launch {
                         withContext(Dispatchers.IO) {
-                            // RGB takes are not graded.
-                            takes.orEmpty().filter { it.uri.toString() in keys }.forEach { t -> if (card(context, t).info?.rgb == false) RapidGradeStore.save(context, t.uri.toString(), copied.grade()) }
+                            keys.forEach { RapidGradeStore.save(context, it, copied.grade()) }
                         }
                         refresh++
                     }
@@ -435,24 +434,22 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
             onCompact = { menuFor = null; compactUris = listOf(take.uri) },
             onAddToProject = { menuFor = null; projectFor = take },
             onDelete = { menuFor = null; deleteFor = take },
-            // Copied settings onto this take (keeps its RAW corrections); RGB takes are not graded.
-            onPaste = SettingsClipboard.copied?.takeIf { Thumbs.infos[take.uri.toString()]?.rgb != true }?.let { copied -> {
+            // Copied settings onto this take (keeps its RAW corrections).
+            onPaste = SettingsClipboard.copied?.let { copied -> {
                 menuFor = null
                 val key = take.uri.toString()
                 RapidGradeStore.save(context, key, copied.grade())
             } },
-            onPreset = if (Thumbs.infos[take.uri.toString()]?.rgb == true) null else ({ menuFor = null; presetFor = setOf(take.uri.toString()) }))
+            onPreset = { menuFor = null; presetFor = setOf(take.uri.toString()) })
     }
     presetFor?.let { keys ->
         com.matthew.crs.rapidraw.PresetSheet({ presetFor = null }) { preset ->
             presetFor = null; selected = emptySet()
             scope.launch {
                 val failed = withContext(Dispatchers.IO) {
-                    // RGB takes are not graded.
-                    val bayer = takes.orEmpty().filter { it.uri.toString() in keys && card(context, it).info?.rgb == false }.map { it.uri.toString() }
-                    com.matthew.crs.rapidraw.EditPresets.applyTo(context, preset, bayer) + keys.size - bayer.size
+                    com.matthew.crs.rapidraw.EditPresets.applyTo(context, preset, keys.toList())
                 }
-                if (failed > 0) android.widget.Toast.makeText(context, "The preset was not applied to $failed of ${keys.size} captures. Binned RGB captures are not graded.", android.widget.Toast.LENGTH_LONG).show()
+                if (failed > 0) android.widget.Toast.makeText(context, "The preset was not applied to $failed of ${keys.size} captures.", android.widget.Toast.LENGTH_LONG).show()
                 refresh++
             }
         }

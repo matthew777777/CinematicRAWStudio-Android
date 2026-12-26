@@ -79,7 +79,7 @@ class CrawClip private constructor(private var handle: Long, private val context
             }
         }
         true
-    }.getOrElse { android.util.Log.w("CrawClip", "RapidRAW thumbnail failed", it); false }
+    }.getOrElse { com.matthew.crs.Log.w("CrawClip", "RapidRAW thumbnail failed", it); false }
 
     /**
      * Decodes Bayer frame [index] into [blob] (RawLens GPU input) and returns
@@ -102,8 +102,9 @@ class CrawClip private constructor(private var handle: Long, private val context
     fun camMatrices(): Pair<DoubleArray, DoubleArray>? =
         if (handle == 0L) null else nativeCamMatrices(handle)?.let { it.copyOfRange(0, 9) to it.copyOfRange(9, 18) }
 
-    fun decodeRgb(index: Int, camera: android.hardware.HardwareBuffer): FloatArray? =
-        if (handle == 0L) null else nativeDecodeRgb(handle,index,camera)
+    /** Binned RGB frame [index] into [camera] (RGBA half floats), averaged down to its size; returns the camera RGB of white. */
+    fun decodeRgb(index: Int, camera: android.hardware.HardwareBuffer, threads: Int = 0): FloatArray? =
+        if (handle == 0L) null else nativeDecodeRgb(handle, index, camera, threads)
 
     /** Original source frame as CinemaDNG, with capture metadata and no development edits. */
     fun writeOriginalDng(index: Int, outputFd: Int): Boolean = handle != 0L && nativeWriteDng(handle, index, outputFd) == 0
@@ -123,12 +124,23 @@ class CrawClip private constructor(private var handle: Long, private val context
     companion object {
         init { System.loadLibrary("crs") }
 
+        /** Weights of the highlight network, read once. Without them blown highlights still come out white, only plainer. */
+        @Volatile private var highlightsReady = false
+        @Synchronized private fun loadHighlights(context: Context) {
+            if (highlightsReady) return
+            highlightsReady = true
+            val loaded = runCatching { nativeLoadHighlights(context.assets.open("highlight/hlnet.bin").use { it.readBytes() }) }
+                .onFailure { com.matthew.crs.Log.e("CrawClip", "highlight network not read", it) }.getOrDefault(false)
+            if (loaded) com.matthew.crs.Log.i("CrawClip", "highlight network ready") else com.matthew.crs.Log.e("CrawClip", "highlight network missing: plain white highlights")
+        }
+
         fun open(context: Context, uri: Uri): CrawClip? {
+            loadHighlights(context)
             // Unreadable or vanished files show "cannot open" instead of crashing.
             val pfd = try {
                 context.contentResolver.openFileDescriptor(SourceAliases.resolve(context, uri), "r")
             } catch (e: Exception) {
-                android.util.Log.w("CrawClip", "cannot open $uri: $e")
+                com.matthew.crs.Log.w("CrawClip", "cannot open $uri: $e")
                 null
             } ?: return null
             val h = pfd.use { nativeOpenFd(it.fd, uri.lastPathSegment ?: "take") }
@@ -147,13 +159,14 @@ class CrawClip private constructor(private var handle: Long, private val context
             )
         }
 
+        @JvmStatic private external fun nativeLoadHighlights(weights: ByteArray): Boolean
         @JvmStatic private external fun nativeOpen(path: String): Long
         @JvmStatic private external fun nativeOpenFd(fd: Int, name: String): Long
         @JvmStatic private external fun nativeClose(handle: Long)
         @JvmStatic private external fun nativeInfo(handle: Long): String?
         @JvmStatic private external fun nativePreview(handle: Long): IntArray?
         @JvmStatic private external fun nativeDecodeToBlob(handle: Long, index: Int, blob: android.hardware.HardwareBuffer, span: Int, threads: Int): FloatArray?
-        @JvmStatic private external fun nativeDecodeRgb(handle: Long, index: Int, camera: android.hardware.HardwareBuffer): FloatArray?
+        @JvmStatic private external fun nativeDecodeRgb(handle: Long, index: Int, camera: android.hardware.HardwareBuffer, threads: Int): FloatArray?
         @JvmStatic private external fun nativeCamMatrices(handle: Long): DoubleArray?
         @JvmStatic private external fun nativeWriteDng(handle: Long, index: Int, fd: Int): Int
         @JvmStatic private external fun nativeReadWav(handle: Long, offset: Long, dst: ByteArray, length: Int): Int

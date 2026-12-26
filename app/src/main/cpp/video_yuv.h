@@ -14,8 +14,8 @@ namespace crs {
 
 struct YuvPlane { const uint8_t* p; int row, pixel; };
 
-/** [bits] over 8: 16-bit words, whose samples are [shift] bits up (P010: 6). Chroma is halved chromaX / chromaY times. */
-struct YuvFrame { YuvPlane y, u, v; int cropX, cropY, width, height, bits, shift, chromaX = 1, chromaY = 1; };
+/** [bits] over 8: 16-bit words, whose samples are [shift] bits up (P010: 6). Chroma is halved chromaX / chromaY times. [rgb]: the planes are R, G, B. */
+struct YuvFrame { YuvPlane y, u, v; int cropX, cropY, width, height, bits, shift, chromaX = 1, chromaY = 1; bool rgb = false; };
 
 struct YuvConversion {
     bool fullRange;
@@ -127,11 +127,17 @@ inline void convertYuv(const YuvFrame& f, const YuvConversion& c, uint16_t* out,
                 else if (c.rotation == 180) { gx = gridW - 1 - ox; gy = gridH - 1 - oy; }
                 else if (c.rotation == 270) { gx = gridW - 1 - oy; gy = ox; }
                 const Tap& x = columns[gx]; const Tap& y = rows[gy];
-                float luma = 0;
-                for (int j = 0; j < boxY; ++j) for (int i = 0; i < boxX; ++i) luma += sample(f.y, x.luma + i, y.luma + j);
-                luma = (luma * boxScale - black) * yScale;
-                const float cb = chroma(f.u, x, y), cr = chroma(f.v, x, y);
-                float r = linear(luma + crR * cr), g = linear(luma + cbG * cb + crG * cr), b = linear(luma + cbB * cb);
+                const auto level = [&](const YuvPlane& plane) {
+                    float sum = 0;
+                    for (int j = 0; j < boxY; ++j) for (int i = 0; i < boxX; ++i) sum += sample(plane, x.luma + i, y.luma + j);
+                    return (sum * boxScale - black) * yScale;
+                };
+                float r, g, b;
+                if (f.rgb) r = linear(level(f.y)), g = linear(level(f.u)), b = linear(level(f.v));
+                else {
+                    const float luma = level(f.y), cb = chroma(f.u, x, y), cr = chroma(f.v, x, y);
+                    r = linear(luma + crR * cr), g = linear(luma + cbG * cb + crG * cr), b = linear(luma + cbB * cb);
+                }
                 if (c.hlgPeak > 0) {
                     const float gain = c.hlgPeak * std::pow(std::max(0.2627f * r + 0.6780f * g + 0.0593f * b, 1e-6f), 0.2f);
                     r *= gain; g *= gain; b *= gain;

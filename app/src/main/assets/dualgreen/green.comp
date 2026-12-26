@@ -66,7 +66,7 @@ int mir(int i, int n) { if (i < 0) i = -i; if (i >= n) i = 2 * n - 2 - i; return
 
 float decode(uint code, ivec2 p) {   // p = sensor coords
     int q = ((p.y & 1) << 1) | (p.x & 1);
-    return clamp(fma(float(code), u.cInvRange[q], u.cNormBias[q]), 0.0, 1.0);
+    return clamp(fma(float(code), u.cInvRange[q], u.cNormBias[q]), 0.0, 4.0);
 }
 float loadPx(ivec2 s) {              // crop coords, mirrored (edge cells)
     ivec2 m = ivec2(mir(s.x, u.cDims.x), mir(s.y, u.cDims.y));
@@ -100,7 +100,7 @@ vec2 kNB[4];
 float TI(int dx, int dy) {            // dx -3..+4 relative to cell origin
     uint w = W[dy + 3][(dx + 4) >> 1];
     vec2 k = kNB[((dy & 1) << 1) | (dx & 1)];
-    return clamp(fma(float((w >> uint(((dx + 4) & 1) * 16)) & 65535u), k.x, k.y), 0.0, 1.0);
+    return clamp(fma(float((w >> uint(((dx + 4) & 1) * 16)) & 65535u), k.x, k.y), 0.0, 4.0);
 }
 float TE(int dx, int dy) { return loadPx(cS + ivec2(dx, dy)); }
 
@@ -139,7 +139,7 @@ float FN(edgeGreen)(int x, int y) {
     mediump float we = tw * L2 / (EPS + L + Lw);
     mediump float ee = te * L2 / (EPS + L + Le);
     mediump float g = vh * 0.5 * (we + ee) + (1.0 - vh) * 0.5 * (ne + se);
-    return clamp(g, 0.0, 1.0);
+    return clamp(g, 0.0, 4.0);
 }
 #undef FN
 #undef TAP
@@ -178,7 +178,7 @@ float FN(edgeGreen)(int x, int y) {
     mediump float we = tw * L2 / (EPS + L + Lw);
     mediump float ee = te * L2 / (EPS + L + Le);
     mediump float g = vh * 0.5 * (we + ee) + (1.0 - vh) * 0.5 * (ne + se);
-    return clamp(g, 0.0, 1.0);
+    return clamp(g, 0.0, 4.0);
 }
 #undef FN
 #undef TAP

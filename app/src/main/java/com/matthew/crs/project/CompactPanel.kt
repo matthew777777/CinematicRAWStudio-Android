@@ -31,7 +31,7 @@ import kotlinx.coroutines.*
                     jobs.add(ExportQueue.jobs.last().id)
                 }
             } catch(cancelled: CancellationException) {throw cancelled}
-            catch(failure: Exception) {error=failure.message}
+            catch(failure: Exception) { com.matthew.crs.Log.w("CompactPanel", "Failed", failure); error=failure.message}
             finally {busy=false}
         }
     }
@@ -91,7 +91,7 @@ import kotlinx.coroutines.*
                     withContext(Dispatchers.IO) {CompactConverter.removeOriginal(context,pending) {withContext(Dispatchers.Main) {committing=true}}}
                     ExportQueue.update(context,pending.id) {it.copy(sourceDecision="Removed",message="Copy verified; original removed")}
                 } catch(cancelled: CancellationException) {throw cancelled}
-                catch(failure: Exception) {error=failure.message ?: "Could not remove original"}
+                catch(failure: Exception) { com.matthew.crs.Log.w("CompactPanel", "Failed", failure); error=failure.message ?: "Could not remove original"}
                 finally {busy=false;committing=false}
             }
         }) {Text("Delete Original $codec")}},dismissButton={TextButton(enabled=!committing,onClick=::keep) {Text(if(busy) "Cancel and Keep Original" else "Keep Original")}})

@@ -198,7 +198,7 @@ object PhotoThumbs {
             while (PhotoMemory.available(context) < DEVELOP_BYTES) delay(2000)
             ensureActive()
             runCatching { synchronized(RawPhoto.decoding) { develop(context, uri, edited ?: RapidDefaults.schema.defaults()) } }
-                .onFailure { android.util.Log.w("PhotoThumbs", "No thumbnail", it) }.getOrNull()
+                .onFailure { com.matthew.crs.Log.w("PhotoThumbs", "No thumbnail", it) }.getOrNull()
         }
         made?.let { store(context, uri, it) }
     }

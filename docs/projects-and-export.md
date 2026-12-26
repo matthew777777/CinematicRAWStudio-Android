@@ -40,6 +40,9 @@ recognized on import. The choice is remembered per file and kept when relinking.
 - The first two channels of the first supported audio track are used, PCM included. Android does not
   read 24-bit PCM in some MOV files (tag `in24`); such a video opens without sound.
 - A video starts with RapidRAW's own tone mapping, which leaves SDR unchanged; RAW starts with AgX.
+- CineForm (`CFHD`) in MOV files is decoded by the app itself (`app/src/main/cpp/cineform`), because
+  Android has no decoder for it: progressive 4:2:2 10-bit and RGB 12-bit. Interlaced, frame-pair and
+  RAW CineForm are refused with a message. Previews decode only the wavelet levels they need.
 - The Library lists the MP4 and MOV files of the captures folders too, with thumbnails
   that already have the log profile applied. CinemaDNG and CRAW Dense are for CRAW only.
 

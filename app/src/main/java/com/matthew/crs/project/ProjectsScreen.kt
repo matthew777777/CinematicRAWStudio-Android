@@ -115,7 +115,7 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onBack: (() -> Unit)? = null) {
                 withContext(Dispatchers.IO) { ProjectStore.save(context, project) }
                 create = false; onOpen(project.id)
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = failure.message; create = false }
+            catch (failure: Exception) { com.matthew.crs.Log.w("ProjectsScreen", "Failed", failure); error = failure.message; create = false }
         }
     }) { Text("Create") } }, dismissButton = { TextButton(onClick = { create = false }) { Text("Cancel") } })
 }

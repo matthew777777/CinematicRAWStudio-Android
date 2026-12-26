@@ -258,7 +258,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             compute = created
             assetId = sample.asset.id
             pendingSurface?.let { pending ->
-                surfaceAttached = runCatching { created.attachSurface(pending) }.getOrDefault(false)
+                surfaceAttached = runCatching { created.attachSurface(pending) }.onFailure { com.matthew.crs.Log.w("ProjectFrameRenderer", "Cannot attach the preview surface", it) }.getOrDefault(false)
                 if (surfaceAttached) surfaceSize?.let { created.setSurfaceSize(it.first, it.second) }
             }
         }
@@ -277,7 +277,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
             compute = created
             assetId = asset.id
             pendingSurface?.let { pending ->
-                surfaceAttached = runCatching { created.attachSurface(pending) }.getOrDefault(false)
+                surfaceAttached = runCatching { created.attachSurface(pending) }.onFailure { com.matthew.crs.Log.w("ProjectFrameRenderer", "Cannot attach the preview surface", it) }.getOrDefault(false)
                 if (surfaceAttached) surfaceSize?.let { created.setSurfaceSize(it.first, it.second) }
             }
         }
@@ -308,7 +308,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
     private var renderCount = 0
     fun render(project: SequenceProject, frame: Long, view: View = View(), cacheable: Boolean = true): Bitmap {
         if (PipelineTiming.enabled && ++renderCount % 30 == 0) {
-            android.util.Log.i("PipelineTiming", PipelineTiming.snapshot())
+            com.matthew.crs.Log.i("PipelineTiming", PipelineTiming.snapshot())
             PipelineTiming.reset()
         }
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame))
@@ -359,7 +359,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
      *  surface right now; callers fall back to the Bitmap path. */
     fun renderSurface(project: SequenceProject, frame: Long, view: View = View()): Boolean {
         if (PipelineTiming.enabled && ++renderCount % 30 == 0) {
-            android.util.Log.i("PipelineTiming", PipelineTiming.snapshot())
+            com.matthew.crs.Log.i("PipelineTiming", PipelineTiming.snapshot())
             PipelineTiming.reset()
         }
         val sample = SequenceSchedule(project).videoAt(project.rate.time(frame)) ?: return false
@@ -367,7 +367,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         prepare(sample)
         if (!surfaceAttached) {
             val pending = pendingSurface ?: return false
-            surfaceAttached = runCatching { compute!!.attachSurface(pending) }.getOrDefault(false)
+            surfaceAttached = runCatching { compute!!.attachSurface(pending) }.onFailure { com.matthew.crs.Log.w("ProjectFrameRenderer", "Cannot attach the preview surface", it) }.getOrDefault(false)
             if (surfaceAttached) surfaceSize?.let { compute!!.setSurfaceSize(it.first, it.second) }
             if (!surfaceAttached) return false
         }
@@ -376,7 +376,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         return PipelineTiming.measure("preview.grade_surface") {
             runCatching {
                 compute!!.renderSurface(grade, metadata!!, view.overlayMask?.let { com.matthew.crs.rapidraw.RapidMasks.layer(grade, it) }, framing)
-            }.getOrElse { android.util.Log.w("ProjectFrameRenderer", "Surface render failed", it); false }
+            }.getOrElse { com.matthew.crs.Log.w("ProjectFrameRenderer", "Surface render failed", it); false }
         }
     }
 

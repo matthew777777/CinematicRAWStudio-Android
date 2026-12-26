@@ -75,6 +75,14 @@ data class EncodedVideoProbe(
     val rotation: Int, val hasAudio: Boolean, val codec: String, val bits: Int,
 )
 
+/** Decodes the frames of one video in turn or at any position. Used by one thread at a time. */
+internal interface VideoDecoder : Closeable {
+    /** Leaves the last frame at or before [target] us in the pixel buffer and returns its time. */
+    fun decodeTo(target: Long): Long
+    /** Known once a frame was decoded. */
+    val color: VideoColor?
+}
+
 /**
  * Decodes one MP4/MOV source frame on demand and uploads it for grading. Playing forward continues the
  * running decoder, a frame ahead of what is asked for; other positions start again at the key frame before them.
@@ -85,11 +93,82 @@ class EncodedVideoSource(context: Context, private val asset: SourceAsset, proxy
     private val span = if (proxy) (maxOf(asset.width, asset.height) + proxyEdge - 1) / proxyEdge else 1
     val width = (asset.width / span and -2).coerceAtLeast(2)
     val height = (asset.height / span and -2).coerceAtLeast(2)
+    private val pixels = ByteBuffer.allocateDirect(Math.multiplyExact(Math.multiplyExact(width, height), 8)).order(ByteOrder.nativeOrder())
+    private var display = false
+    private val decoder: VideoDecoder = CineForm.open(context, Uri.parse(asset.uri))?.let { CineFormDecoder(it, asset, pixels, width, height) { display } }
+        ?: PhoneVideoDecoder(context, asset, pixels, width, height) { display }
+    /** Time of the frame in [pixels]. */
+    private var shown = NONE
+    private var uploaded = NONE
+    private var uploadedIndex = -1
+    /** While playing, the next frame is decoded here as the current one is graded; it owns the decoder and [pixels] until done. */
+    private val ahead = Executors.newSingleThreadExecutor { Thread(it, "VideoAhead") }
+    private var coming: Future<*>? = null
+    /** A failure ahead of time is not the caller's: asking for that frame decodes it again and reports. */
+    private fun settle() { coming?.let { runCatching { it.get() } }; coming = null }
+    private fun decodeTo(target: Long) { shown = NONE; shown = decoder.decodeTo(target) }
+
+    // The middle of the frame: container times are rounded and may lie just after the exact start.
+    private fun time(index: Int) = ((index + 0.5) * 1_000_000 / asset.fps).toLong()
+
+    /** Frame [index] as a neutral grade shows it, without the grading engine: Library thumbnails. */
+    fun picture(index: Int): Bitmap {
+        display = true
+        settle()
+        decodeTo(time(index))
+        val wide = Bitmap.createBitmap(width, height, Bitmap.Config.RGBA_F16, false, ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB))
+        pixels.clear(); wide.copyPixelsFromBuffer(pixels)
+        return wide.copy(Bitmap.Config.ARGB_8888, false).also { wide.recycle() }
+    }
+
+    fun upload(index: Int, compute: RapidComputeSession): RapidSourceMetadata {
+        if (index != uploadedIndex) {
+            val step = if (uploadedIndex >= 0) index - uploadedIndex else 0
+            uploadedIndex = -1
+            settle()
+            decodeTo(time(index))
+            if (uploaded != shown) {
+                uploaded = NONE
+                pixels.clear()
+                compute.uploadLinearFrame(pixels, isRaw = false)
+                uploaded = shown
+            }
+            // Playing, perhaps skipping a few frames to keep up.
+            if (step in 1..3 && index + step < asset.frames) coming = ahead.submit { decodeTo(time(index + step)) }
+            uploadedIndex = index
+        }
+        return RapidSourceMetadata(false, 6504.0, 0.0, coordinateScale = width.toFloat() / asset.width, sourcePeak = decoder.color!!.sourcePeak)
+    }
+
+    override fun close() { settle(); ahead.shutdown(); decoder.close() }
+
+    companion object {
+        private const val NONE = Long.MIN_VALUE
+
+        /** Size (upright), duration, frame rate, rotation and audio presence. */
+        fun probe(context: Context, uri: Uri, name: String): EncodedVideoProbe =
+            CineForm.open(context, uri)?.use { it.probe(context, uri) } ?: PhoneVideoDecoder.probe(context, uri, name)
+
+        /** Exact rate from the frame count: containers' own tag rounds 29.97 to 30. */
+        internal fun frameRate(frames: Int, durationUs: Long, tagged: Double): Double {
+            if (frames < 2) return tagged.takeIf { it > 0 } ?: 30.0
+            val measured = frames * 1_000_000.0 / durationUs
+            val standard = listOf(24000 / 1001.0, 24.0, 25.0, 30000 / 1001.0, 30.0, 48000 / 1001.0, 48.0, 50.0, 60000 / 1001.0, 60.0, 100.0, 120000 / 1001.0, 120.0)
+            // One frame of doubt about where the last one ends.
+            return standard.minBy { kotlin.math.abs(it - measured) }.takeIf { kotlin.math.abs(it - measured) < measured * minOf(0.0004, 1.0 / frames) }
+                ?: ((measured * 1000).roundToInt() / 1000.0)
+        }
+    }
+}
+
+/** The phone's own codecs. [display]: Rec.709 primaries instead of the engine's Rec.2020. */
+private class PhoneVideoDecoder(context: Context, private val asset: SourceAsset, private val pixels: ByteBuffer,
+    private val width: Int, private val height: Int, private val display: () -> Boolean) : VideoDecoder {
     private val extractor = MediaExtractor()
     private val codec: MediaCodec
     private val trackFormat: MediaFormat
-    private val pixels = ByteBuffer.allocateDirect(Math.multiplyExact(Math.multiplyExact(width, height), 8)).order(ByteOrder.nativeOrder())
-    private var color: VideoColor? = null
+    override var color: VideoColor? = null
+        private set
     /** Time of the frame in [pixels]; [NONE] when there is none. */
     private var shown = NONE
     /** The decoded frame after [shown], kept in the codec until its time comes. */
@@ -97,13 +176,6 @@ class EncodedVideoSource(context: Context, private val asset: SourceAsset, proxy
     private var heldTime = NONE
     private var inputDone = false
     private var outputDone = false
-    private var uploaded = NONE
-    private var uploadedIndex = -1
-    /** While playing, the next frame is decoded here as the current one is graded; it owns the codec and [pixels] until done. */
-    private val ahead = Executors.newSingleThreadExecutor { Thread(it, "VideoAhead") }
-    private var coming: Future<*>? = null
-    /** A failure ahead of time is not the caller's: asking for that frame decodes it again and reports. */
-    private fun settle() { coming?.let { runCatching { it.get() } }; coming = null }
 
     init {
         var decoder: MediaCodec? = null
@@ -126,41 +198,11 @@ class EncodedVideoSource(context: Context, private val asset: SourceAsset, proxy
         } catch (failure: Throwable) { decoder?.release(); extractor.release(); throw failure }
     }
 
-    // The middle of the frame: container times are rounded and may lie just after the exact start.
-    private fun time(index: Int) = ((index + 0.5) * 1_000_000 / asset.fps).toLong()
 
-    /** Frame [index] as a neutral grade shows it, without the grading engine: Library thumbnails. */
-    fun picture(index: Int): Bitmap {
-        display = true
-        settle()
-        decodeTo(time(index))
-        val wide = Bitmap.createBitmap(width, height, Bitmap.Config.RGBA_F16, false, ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB))
-        pixels.clear(); wide.copyPixelsFromBuffer(pixels)
-        return wide.copy(Bitmap.Config.ARGB_8888, false).also { wide.recycle() }
-    }
-    private var display = false
-
-    fun upload(index: Int, compute: RapidComputeSession): RapidSourceMetadata {
-        if (index != uploadedIndex) {
-            val step = if (uploadedIndex >= 0) index - uploadedIndex else 0
-            uploadedIndex = -1
-            settle()
-            decodeTo(time(index))
-            if (uploaded != shown) {
-                uploaded = NONE
-                pixels.clear()
-                compute.uploadLinearFrame(pixels, isRaw = false)
-                uploaded = shown
-            }
-            // Playing, perhaps skipping a few frames to keep up.
-            if (step in 1..3 && index + step < asset.frames) coming = ahead.submit { decodeTo(time(index + step)) }
-            uploadedIndex = index
-        }
-        return RapidSourceMetadata(false, 6504.0, 0.0, coordinateScale = width.toFloat() / asset.width, sourcePeak = color!!.sourcePeak)
-    }
+    override fun decodeTo(target: Long): Long { advanceTo(target); return shown }
 
     /** Leaves the last frame at or before [target] in [pixels]. */
-    private fun decodeTo(target: Long) {
+    private fun advanceTo(target: Long) {
         val head = if (heldSlot >= 0) heldTime else shown
         if (shown != NONE && (target < shown || target - head > SEEK_AHEAD_US && !outputDone)) restart(target)
         else if (shown == NONE) restart(target)
@@ -214,7 +256,7 @@ class EncodedVideoSource(context: Context, private val asset: SourceAsset, proxy
                 // The container's tags first: codecs fill missing ones with guesses.
                 fun tag(key: String) = listOf(trackFormat, decoded).firstOrNull { f -> f.containsKey(key) && f.getInteger(key) > 0 }?.getInteger(key)
                 VideoColor.of(asset.log, VideoYuv.bits(it), minOf(asset.width, asset.height),
-                    tag(MediaFormat.KEY_COLOR_STANDARD), tag(MediaFormat.KEY_COLOR_TRANSFER), tag(MediaFormat.KEY_COLOR_RANGE), display)
+                    tag(MediaFormat.KEY_COLOR_STANDARD), tag(MediaFormat.KEY_COLOR_TRANSFER), tag(MediaFormat.KEY_COLOR_RANGE), display())
             }.also { made -> color = made }
             // Set again below only when the conversion succeeded.
             shown = NONE
@@ -222,8 +264,8 @@ class EncodedVideoSource(context: Context, private val asset: SourceAsset, proxy
         }
     }
 
+
     override fun close() {
-        settle(); ahead.shutdown()
         runCatching { codec.stop() }
         codec.release()
         extractor.release()
@@ -259,7 +301,6 @@ class EncodedVideoSource(context: Context, private val asset: SourceAsset, proxy
                 "ProRes and 4:2:2 files usually need converting to 4:2:0 HEVC first.")
         }
 
-        /** Size (upright), duration, frame rate, rotation and audio presence. */
         fun probe(context: Context, uri: Uri, name: String): EncodedVideoProbe {
             val extractor = MediaExtractor()
             try {
@@ -276,7 +317,7 @@ class EncodedVideoSource(context: Context, private val asset: SourceAsset, proxy
                     reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toInt()
                 }.getOrNull() } ?: 0
                 val tagged = if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) format.getInteger(MediaFormat.KEY_FRAME_RATE).toDouble() else 30.0
-                val fps = frameRate(counted, durationUs, tagged)
+                val fps = EncodedVideoSource.frameRate(counted, durationUs, tagged)
                 val hasAudio = AudioImport.track(extractor) != null
                 val turned = rotation == 90 || rotation == 270
                 val frames = (durationUs * fps / 1_000_000).roundToInt().coerceAtLeast(1)
@@ -288,16 +329,6 @@ class EncodedVideoSource(context: Context, private val asset: SourceAsset, proxy
                         else -> mime.orEmpty().removePrefix("video/").uppercase()
                     }, if (isTenBit(format)) 10 else 8)
             } finally { extractor.release() }
-        }
-
-        /** Exact rate from the frame count: containers' own tag rounds 29.97 to 30. */
-        internal fun frameRate(frames: Int, durationUs: Long, tagged: Double): Double {
-            if (frames < 2) return tagged.takeIf { it > 0 } ?: 30.0
-            val measured = frames * 1_000_000.0 / durationUs
-            val standard = listOf(24000 / 1001.0, 24.0, 25.0, 30000 / 1001.0, 30.0, 48000 / 1001.0, 48.0, 50.0, 60000 / 1001.0, 60.0, 100.0, 120000 / 1001.0, 120.0)
-            // One frame of doubt about where the last one ends.
-            return standard.minBy { kotlin.math.abs(it - measured) }.takeIf { kotlin.math.abs(it - measured) < measured * minOf(0.0004, 1.0 / frames) }
-                ?: ((measured * 1000).roundToInt() / 1000.0)
         }
     }
 }

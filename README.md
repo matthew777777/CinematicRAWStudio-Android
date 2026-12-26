@@ -8,6 +8,8 @@ Your original sensor data is never touched. Every edit is a grade on top of it, 
 
 - **A real RAW developer, not a filter app.** Curves, color wheels, HSL, LUTs (including V-Log, S-Log3 and LogC3), masks, noise reduction, grain and halation, with AgX and ACES 2.0 looks.
 - **Frame it like cinema.** 2.39:1, 1.85:1, 16:9 and 9:16 for vertical video, with straighten, turns and flips. The export takes the frame's shape.
+- **Blown highlights stay white.** Skies, clouds and lamps that overexposed in a CRAW take are repaired with RawLens's small highlight network, in preview and export.
+- **CineForm and binned RGB.** GoPro CineForm `.mov` files (4:2:2 10-bit and RGB 12-bit, as RawLens records them) and binned RGB `.craw` takes play, grade and export like everything else.
 - **HDR that survives.** HLG export in HEVC Main10 keeps RAW highlights for HDR screens and still plays correctly on SDR ones.
 - **Stills from motion.** Open any burst or video frame as a RAW photo and grade it on its own, or save it as a JPEG, a 16-bit TIFF or the original DNG.
 - **A RAW photo editor for other cameras too.** Import DNG, CR3, NEF, ARW, RAF and more, including Quad Bayer phone sensors, and edit them with the same engine.
@@ -148,6 +150,8 @@ python3 tools/port_rapidraw_core.py --check
 python3 tools/port_rapidraw_renderer.py --check
 python3 tools/port_rapidraw_masks.py --check
 python3 tools/port_dualgreen.py --check
+tests/native/bayer_prepare_test.sh
+tests/native/cineform_test.sh
 cargo test --locked --manifest-path app/src/main/rust/rapidraw-core/Cargo.toml --lib
 cargo run --locked --features gpu --manifest-path app/src/main/rust/rapidraw-core/Cargo.toml --bin render-fixture -- /tmp/crs-rapidraw-fixtures
 ./gradlew :app:testDeviceTestUnitTest :app:assembleDeviceTest :app:assembleDeviceTestAndroidTest :app:assembleRelease
@@ -196,7 +200,8 @@ The format definition and cross-platform tools are maintained in the [Cinematic 
 | CRAW encoder/decoder and Clip helper | Source decoding, metadata, audio and original DNG | Apache-2.0 |
 | libjpeg-turbo | JPEG export; based in part on the work of the Independent JPEG Group | IJG, BSD-3-Clause, zlib |
 | libjxl (Highway, Brotli, skcms) | JPEG XL export | BSD-3-Clause, MIT |
-| RawLens | Parallel JPEG encoder, Ultra HDR container | GPL-3.0-or-later |
+| RawLens | Highlight recovery network, parallel JPEG encoder, Ultra HDR container | GPL-3.0-or-later |
+| GoPro CineForm SDK | Code tables of the CineForm video decoder | Apache-2.0 (or MIT) |
 | OpenColorIO ACES 2.0 | Retained output-transform reference | BSD-3-Clause |
 | Google Filament AgX | Retained output transform | Apache-2.0 |
 

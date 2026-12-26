@@ -7,6 +7,9 @@ set(CRAW ${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/craw)
 add_library(crs SHARED
     clip_jni.cpp
     video_yuv_jni.cpp
+    highlight/highlight_net.cpp
+    cineform/cineform.cpp
+    cineform/cineform_jni.cpp
     craw_compact.cpp
     craw_compact_jni.cpp
     ${CRAW}/encoder/src/Dense.cpp

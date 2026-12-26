@@ -30,7 +30,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
         try {
             while (true) {
                 val next = pendingPreview.getAndSet(null) ?: break
-                try { next.run() } catch (failure: Throwable) { android.util.Log.w("SequencePlayer", "Preview task failed", failure) }
+                try { next.run() } catch (failure: Throwable) { com.matthew.crs.Log.w("SequencePlayer", "Preview task failed", failure) }
             }
         } finally {
             previewDraining.set(false)
@@ -87,7 +87,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
         return kotlinx.coroutines.suspendCancellableCoroutine { next ->
             executor.execute {
                 val result = if (next.isActive && !closed) runCatching { work(renderer, project, at) }
-                    .onFailure { android.util.Log.w("SequencePlayer", "Preview helper failed", it) }.getOrNull() else null
+                    .onFailure { com.matthew.crs.Log.w("SequencePlayer", "Preview helper failed", it) }.getOrNull() else null
                 next.resumeWith(Result.success(result))
             }
         }
@@ -113,7 +113,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
             try {
                 val rendered = renderer.render(project, target, shown)
                 if (generation.get() == token) { frame = rendered; asShot = renderer.asShot }
-            } catch (failure: Exception) { if (generation.get() == token) error = failure.message ?: "Preview failed" }
+            } catch (failure: Exception) { com.matthew.crs.Log.e("SequencePlayer", "Preview failed", failure); if (generation.get() == token) error = failure.message ?: "Preview failed" }
             finally { if (generation.get() == token) busy = false }
         }
     }
@@ -174,7 +174,7 @@ class SequencePlayer(private val context: Context, initial: SequenceProject) : A
                         Thread.sleep(2)
                     }
                 }
-            } catch (failure: Exception) { if (generation.get() == token) error = failure.message ?: "Sequence playback failed" }
+            } catch (failure: Exception) { com.matthew.crs.Log.e("SequencePlayer", "Sequence playback failed", failure); if (generation.get() == token) error = failure.message ?: "Sequence playback failed" }
             finally {
                 audio.stop()
                 if (sound === audio) sound = null
@@ -253,7 +253,7 @@ private class SequenceSound(private val context: Context, private val project: S
                     // Let the final queued samples reach the output before releasing the track.
                     while (running && positionUs < project.durationUs) Thread.sleep(5)
                 }
-            } catch (failure: Exception) { if (running) this.failure = failure.message ?: "Audio playback failed" }
+            } catch (failure: Exception) { com.matthew.crs.Log.e("SequencePlayer", "Audio playback failed", failure); if (running) this.failure = failure.message ?: "Audio playback failed" }
             finally { track = null; output?.let { runCatching { it.stop() }; it.release() } }
         }, "SequenceAudio").apply { start() }
     }

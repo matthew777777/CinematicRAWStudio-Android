@@ -49,7 +49,7 @@ object IncomingFiles {
                     Kind.Footage -> { PhotoLibrary.keepAccess(context, uri); footage += uri }
                     Kind.Unsupported -> problems += "“$name” is not a RAW photo, a .craw capture or a video."
                 }
-            } catch (e: Exception) { problems += "Cannot open “$name”: ${e.message ?: "the other app does not share it"}" }
+            } catch (e: Exception) { Log.w("IncomingFiles", "Cannot receive $name ($uri)", e); problems += "Cannot open “$name”: ${e.message ?: "the other app does not share it"}" }
         }
         val single = uris.size == 1
         if (!single && footage.isNotEmpty()) problems += "Videos and .craw captures open one at a time."

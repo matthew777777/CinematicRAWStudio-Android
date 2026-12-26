@@ -18,7 +18,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         private set
     var outputHeight=height
         private set
-    init { require(width>0 && height>0); handle=nativeCreate(width,height); check(handle!=0L) }
+    init { require(width>0 && height>0); com.matthew.crs.Log.i("RapidComputeSession","new ${width}x$height"); handle=nativeCreate(width,height); check(handle!=0L) }
     /** RAW: scene-linear Rec.2020 light. Otherwise the engine expects that light sRGB-encoded (extended above 1). */
     @Synchronized fun uploadLinearFrame(frame: ByteBuffer,isRaw: Boolean) {
         check(handle!=0L); require(frame.isDirect && frame.capacity().toLong()==width.toLong()*height*8)
@@ -140,7 +140,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
         /** Saves the pipelines compiled so far; cheap when nothing changed. */
         fun savePipelineCache() {
             val bytes = runCatching { nativeSavePipelineCache() }.getOrDefault(-1)
-            android.util.Log.i("RapidWarmup", "pipeline cache saved: $bytes bytes")
+            com.matthew.crs.Log.i("RapidWarmup", "pipeline cache saved: $bytes bytes")
         }
 
         fun warmUp(onProgress: (Float) -> Unit = {}) {
@@ -152,7 +152,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
                 warmed = true
             }
             val t0 = android.os.SystemClock.elapsedRealtime()
-            fun stage(name: String) = android.util.Log.i("RapidWarmup", "$name at ${android.os.SystemClock.elapsedRealtime() - t0} ms")
+            fun stage(name: String) = com.matthew.crs.Log.i("RapidWarmup", "$name at ${android.os.SystemClock.elapsedRealtime() - t0} ms")
             try {
                 onProgress(0.1f)
                 RapidComputeSession(64, 64).use { compute ->
@@ -177,7 +177,7 @@ class RapidComputeSession(val width: Int,val height: Int): Closeable {
                 }
                 savePipelineCache()
             } catch (failure: Throwable) {
-                android.util.Log.w("RapidComputeSession", "GPU warmup failed", failure)
+                com.matthew.crs.Log.w("RapidComputeSession", "GPU warmup failed", failure)
             }
             onProgress(1f)
         }

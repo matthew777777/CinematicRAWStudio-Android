@@ -5,7 +5,7 @@ root=pathlib.Path(__file__).resolve().parents[2]
 subprocess.run(['python3','tools/verify_craw_sources.py'],cwd=root,check=True)
 with tempfile.TemporaryDirectory(prefix='crs-compact-build-') as folder:
     binary=pathlib.Path(folder)/'compact-tests'
-    subprocess.run(['c++','-std=c++20','-O2','-pthread','-Iapp/src/main/cpp','-Ithird_party/craw/encoder/include','-Ithird_party/craw/decoder/include','-Ithird_party/craw/decoder/src',
+    subprocess.run(['c++','-std=c++20','-O2','-pthread','-Iapp/src/main/cpp','-Ithird_party/craw/encoder/include','-Ithird_party/craw/decoder/include','-Ithird_party/craw/decoder/src','-Ithird_party/craw/decoder/tools',
         'tests/compact/roundtrip.cpp','app/src/main/cpp/craw_compact.cpp','-ffp-contract=off','third_party/craw/encoder/src/Dense.cpp','third_party/craw/encoder/src/Encoder.cpp','third_party/craw/encoder/src/Writer.cpp','third_party/craw/decoder/src/Decoder.cpp','third_party/craw/decoder/src/Dense.cpp','third_party/craw/decoder/src/Reader.cpp','-o',str(binary)],cwd=root,check=True)
     subprocess.run([str(binary)],cwd=root,check=True)
 

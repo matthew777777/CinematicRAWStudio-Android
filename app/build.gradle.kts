@@ -66,6 +66,8 @@ android {
         }
     }
     buildFeatures { compose = true }
+    // The log writer is tested on the JVM, as in RawLens; Android calls there return defaults.
+    testOptions { unitTests.isReturnDefaultValues = true }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "4.4.5" } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

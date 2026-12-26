@@ -142,6 +142,7 @@ class ExportService : Service() {
                 val job = ExportQueue.jobs.firstOrNull { it.status == "Queued" } ?: break
                 ExportQueue.update(this@ExportService, job.id) { it.copy(status = "Exporting", message = "Preparing sources") }
                 val started = android.os.SystemClock.elapsedRealtime()
+                com.matthew.crs.Log.i("CRSExport", "started ${job.project.name}: ${job.settings}, ${job.project.width}x${job.project.height}, ${job.project.frameCount} frames, sources ${job.project.assets.map { "${it.name} ${it.kind} ${it.width}x${it.height}" }}")
                 val task = scope.async(Dispatchers.IO) {
                     var last = 0L
                     val progress: (Float,String)->Unit = { fraction, phase ->
@@ -164,6 +165,7 @@ class ExportService : Service() {
                 }
                 ExportQueue.activeTask = task
                 try { val compactResult = task.await()
+                    com.matthew.crs.Log.i("CRSExport", "completed in ${(android.os.SystemClock.elapsedRealtime() - started) / 1000} s")
                     if (job.settings.output == ExportOutput.MP4) ExportSpeed.record(this@ExportService, job.project, (android.os.SystemClock.elapsedRealtime() - started) / 1000.0)
                     ExportQueue.update(this@ExportService, job.id) { it.copy(status = "Completed", progress = 1f, compact = compactResult, partialUri = null,
                         message = when(job.settings.output) {ExportOutput.ORIGINAL_CINEMA_DNG -> "Original CinemaDNG sequence saved"; ExportOutput.CRAW_COMPACT -> if(compactResult?.sourceCodec==com.matthew.crs.RAW_LITE_CODEC) "Converted; RAW Lite original kept" else "Dense copy verified; original kept"; else -> "Saved MP4"}) } }
@@ -172,6 +174,7 @@ class ExportService : Service() {
                     ExportQueue.deletePartialOutput(this@ExportService, job)
                     ExportQueue.update(this@ExportService, job.id) { it.copy(status = "Cancelled", message = "Export canceled") }
                 } catch (failure: Exception) {
+                    com.matthew.crs.Log.e("CRSExport", "failed after ${(android.os.SystemClock.elapsedRealtime() - started) / 1000} s", failure)
                     ExportQueue.deletePartialOutput(this@ExportService, job)
                     ExportQueue.update(this@ExportService, job.id) { it.copy(status = "Failed", message = failure.message ?: "Export failed") }
                 }
