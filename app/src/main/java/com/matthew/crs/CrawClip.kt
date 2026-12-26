@@ -25,11 +25,15 @@ data class ClipInfo(
     val durationSeconds: Double get() = if (fps > 0) frames / fps else 0.0
     val hasAudio: Boolean get() = audioRate > 0 && audioChannels > 0 && audioBits > 0
     val codecName: String get() = codecName(codec)
+    val isRawLite: Boolean get() = codec == RAW_LITE_CODEC
 }
+
+/** [ClipInfo.codec] of RAW Lite captures: HEVC pictures, converted before they can be edited. */
+const val RAW_LITE_CODEC = 100
 
 /** Short names of craw/CodecNames.h; 1, 2 and 4 are deprecated for new recordings. */
 fun codecName(codec: Int): String = when (codec) {
-    1 -> "Balanced (legacy)"; 2 -> "Live v1 (legacy)"; 3 -> "Live"; 4 -> "Compact (legacy)"; 5 -> "Dense"; 6 -> "Live VL"; else -> ""
+    1 -> "Balanced (legacy)"; 2 -> "Live v1 (legacy)"; 3 -> "Live"; 4 -> "Compact (legacy)"; 5 -> "Dense"; 6 -> "Live VL"; RAW_LITE_CODEC -> "RAW Lite"; else -> ""
 }
 
 /** Per-frame levels, white balance and lens shading (see nativeDecodeToBlob). */

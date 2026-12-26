@@ -26,4 +26,9 @@ class CompactPolicyTest {
         assertEquals("Unchanged",SourceAliasGraph.resolve("Unchanged",aliases::get))
         try {SourceAliasGraph.resolve("A",mapOf("A" to "B","B" to "A")::get);fail("Cycle accepted")}catch(expected:IllegalStateException){}
     }
+    @Test fun rawLiteOriginalsAreNeverOfferedForDeletion() {
+        val lite=result.copy(sourceCodec=com.matthew.crs.RAW_LITE_CODEC)
+        assertEquals(lite,CompactResult.decode(lite.encode()))
+        assertFalse(CompactRemovalPolicy.mayAsk(job().copy(compact=lite)))
+    }
 }

@@ -147,6 +147,7 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
         internal fun fromClip(clip: CrawClip,proxy: Boolean,ownsClip: Boolean): RapidFrameSource {
             val slots=mutableListOf<Slot>()
             try {
+                require(!clip.info.isRawLite) { "This is a RAW Lite capture. Convert it to CRAW Dense in Library first" }
                 // Proxy binning span: smallest same-colour block keeping the
                 // long edge at most 768px, so grading runs on far fewer pixels
                 // (the monitor caps at 1280; preview trades softness for frame

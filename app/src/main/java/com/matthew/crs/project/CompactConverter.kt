@@ -31,19 +31,23 @@ object CompactConverter {
             val partial=directory.createPartial(original,job.id);owned=partial
             check(!CrawSiblingFiles.sameDocument(original,partial))
             withContext(Dispatchers.Main) {ExportQueue.update(context,job.id) {it.copy(partialUri=partial.toString())}}
+            var lite: org.json.JSONObject?=null
+            val isLite=CrawClip.open(context,original)?.use {it.info.isRawLite}==true
             context.contentResolver.openFileDescriptor(directory.readableUri(original),"r")?.use {input ->
                 context.contentResolver.openFileDescriptor(partial,"rw")?.use {output ->
-                    CompactNative.run(input.fd,output.fd,false) {f,p ->progress(f*.85f,p)}
+                    if(isLite)lite=RawLiteConverter.run(input.fd,output.fd,progress)
+                    else CompactNative.run(input.fd,output.fd,false) {f,p ->progress(f*.85f,p)}
                 } ?: error("Cannot write the converted capture")
             } ?: error("Cannot read original capture")
             currentCoroutineContext().ensureActive()
             val (published,name)=directory.publish(partial,original,source.name);owned=published
             withContext(Dispatchers.Main) {ExportQueue.update(context,job.id) {it.copy(partialUri=published.toString())}}
-            val result=verify(context,original,published,name,directory.parent) {f,p ->progress(.85f+f*.15f,p)}
+            val result=lite?.let {CompactResult.verified(it,published.toString(),name)}
+                ?: verify(context,original,published,name,directory.parent) {f,p ->progress(.85f+f*.15f,p)}
             RapidGradeStore.copy(context,source.uri,published.toString())
             currentCoroutineContext().ensureActive()
             withContext(Dispatchers.Main) {SourceAliases.refreshLibrary()}
-            progress(1f,"Dense copy verified; original kept")
+            progress(1f,if(isLite) "Converted; RAW Lite original kept" else "Dense copy verified; original kept")
             return result
         } catch(failure: Throwable) {
             owned?.let {runCatching {CrawSiblingFiles.delete(context,it)}}

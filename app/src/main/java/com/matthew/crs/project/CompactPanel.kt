@@ -18,6 +18,7 @@ import kotlinx.coroutines.*
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     var busy by remember {mutableStateOf(false)};var error by remember {mutableStateOf<String?>(null)}
     val jobs=remember {mutableStateListOf<String>()}
+    val lite by produceState(0,uris) {value=withContext(Dispatchers.IO) {uris.count {uri ->com.matthew.crs.CrawClip.open(context,uri)?.use {it.info.isRawLite}==true}}}
     fun enqueue(grant: Uri?) {
         if(busy)return
         busy=true;error=null
@@ -38,9 +39,13 @@ import kotlinx.coroutines.*
     AlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("Convert to CRAW Dense")},text={
         Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
             Text("${uris.size} selected captures")
-            Text("Makes a smaller lossless copy next to each original. All frames, metadata, audio and motion data are kept.",Modifier.padding(top=12.dp))
-            Text("Original files stay until the new files pass full verification. Then you can choose whether to remove the originals.",Modifier.padding(top=12.dp))
-            Text("This can take a while. Frames that would not get smaller, including Live VL, are copied unchanged.",Modifier.padding(top=12.dp),style=MaterialTheme.typography.bodySmall)
+            if(lite>0) {
+                Text(if(uris.size==1) "This is a RAW Lite capture. It needs converting once before you can edit it or export CinemaDNG." else "$lite of them are RAW Lite captures. They need converting once before you can edit them or export CinemaDNG.",Modifier.padding(top=12.dp))
+                Text("The converted file is several times larger. Keep the small RAW Lite original for your archive.",Modifier.padding(top=12.dp))
+            }
+            if(lite<uris.size)Text("Makes a smaller lossless copy next to each original. All frames, metadata, audio and motion data are kept.",Modifier.padding(top=12.dp))
+            if(lite<uris.size)Text("Original files stay until the new files pass full verification. Then you can choose whether to remove the originals.",Modifier.padding(top=12.dp))
+            if(lite<uris.size)Text("This can take a while. Frames that would not get smaller, including Live VL, are copied unchanged.",Modifier.padding(top=12.dp),style=MaterialTheme.typography.bodySmall)
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=12.dp))
             jobs.mapNotNull {id->ExportQueue.jobs.firstOrNull {it.id==id}}.forEach {job ->
                 Text("${job.project.name} · ${statusLabel(job.status)}",Modifier.padding(top=12.dp))

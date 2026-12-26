@@ -32,6 +32,7 @@ object OriginalDngExporter {
         val folder = tree.createDirectory("${base}_${newId().take(8)}") ?: error("Cannot create CinemaDNG folder")
         try {
             CrawClip.open(context, Uri.parse(source.uri))?.use { clip ->
+                require(!clip.info.isRawLite) { "This is a RAW Lite capture. Convert it to CRAW Dense in Library first" }
                 for (frame in 0 until clip.info.frames) {
                     currentCoroutineContext().ensureActive()
                     val file = folder.createFile("image/x-adobe-dng", "${base}_%06d.dng".format(frame)) ?: error("Cannot create DNG frame")

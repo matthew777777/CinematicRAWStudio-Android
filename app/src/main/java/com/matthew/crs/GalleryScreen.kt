@@ -217,6 +217,13 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     var about by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    /** RAW Lite captures cannot be edited as they are: opening one offers the conversion. */
+    fun openTake(uri: Uri) {
+        scope.launch {
+            val lite = Thumbs.infos[uri.toString()]?.isRawLite ?: withContext(Dispatchers.IO) { CrawClip.open(context, uri)?.use { it.info.isRawLite } == true }
+            if (lite) compactUris = listOf(uri) else onOpen(uri)
+        }
+    }
     val browseCompact = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if(uris.isNotEmpty()) compactUris=uris
     }
@@ -232,7 +239,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            onOpen(uri)
+            openTake(uri)
         }
     }
     LaunchedEffect(folders, refresh, SourceAliases.revision) {
@@ -385,7 +392,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
                             val key = take.uri.toString()
                             fun toggle() { selected = if (key in selected) selected - key else selected + key }
                             TakeTile(take, options, key in selected, onLongClick = { if (selected.isEmpty()) menuFor = take else toggle() }) {
-                                if (selected.isEmpty()) onOpen(take.uri) else toggle()
+                                if (selected.isEmpty()) openTake(take.uri) else toggle()
                             }
                         }
                     }
@@ -420,7 +427,7 @@ fun GalleryScreen(onOpen: (Uri) -> Unit, onOpenProject: (String) -> Unit = {}, o
     }
     menuFor?.let { take ->
         TakeActionsSheet(take, onDismiss = { menuFor = null },
-            onEdit = { menuFor = null; onOpen(take.uri) },
+            onEdit = { menuFor = null; openTake(take.uri) },
             onSelect = { menuFor = null; selected = setOf(take.uri.toString()) },
             onInfo = { menuFor = null; infoFor = take },
             onExport = { menuFor = null; exportFor = take },

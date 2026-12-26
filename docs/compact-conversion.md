@@ -26,6 +26,17 @@ After explicit deletion confirmation the app rechecks the actual original and De
 
 SAF content URIs are normalized through the granted parent for background/restarted access. The deletion operation uses the original file, not its replacement alias. Publication and original removal refresh the Library.
 
+## RAW Lite captures
+
+RAW Lite (`..._LITE.craw`, [SPEC section 2.3](https://github.com/matthew777777/CinematicRAWStudio-Spec/blob/main/SPEC.md)) holds HEVC pictures instead of CRAW frames. Opening such a capture, or converting it from the menu, runs the same job with one difference: the phone's HEVC decoder unpacks each picture (10-bit output is required) and the native code turns it back into RAW before encoding Dense. Metadata, audio, motion and lens data are copied exactly.
+
+- The first decoder that supports the picture size in 10 bit is used, the video chip's before Android's own.
+- A missing or late picture stops the job, because every later frame would be shifted.
+- Each Dense frame is decoded again and compared, and the finished file's index and checksums are checked.
+- The app never offers to delete a RAW Lite original: it is several times smaller than the converted file and the only exact copy of the recording.
+
+`RawLiteDeviceTest` converts `Android/data/<app>/files/rawlite/take_LITE.craw` on a phone.
+
 ## Local checks
 
 `python3 tests/compact/run.py` compiles the actual Android conversion adapter against the vendored encoder/decoder and tests all Bayer phases plus recorded RGB at 10/12/16-bit, source codecs 1–4, full RAW equality, preserved audio/IMU/shading/opaque chunks, corruption, valid-CRC sample/audio changes, recovered sources and overwrite/self-verification rejection. The source files must remain byte-identical.

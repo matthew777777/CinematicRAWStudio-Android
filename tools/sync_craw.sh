@@ -13,7 +13,7 @@ mkdir -p "$DST/decoder/tools/common" "$DST/encoder"
 cp -R "$ENC/include" "$ENC/src" "$ENC/LICENSE" "$ENC/NOTICE" "$DST/encoder/"
 cp -R "$DEC/include" "$DEC/src" "$DEC/LICENSE" "$DEC/NOTICE" "$DST/decoder/"
 cp "$DEC/tools/craw_compact.cpp" "$DST/decoder/tools/"
-cp "$DEC"/tools/common/Clip.cpp "$DEC"/tools/common/Clip.h "$DEC"/tools/common/Json.h "$DST/decoder/tools/common/"
+cp "$DEC"/tools/common/Clip.cpp "$DEC"/tools/common/Clip.h "$DEC"/tools/common/Json.h "$DEC"/tools/common/RawLite.h "$DST/decoder/tools/common/"
 {
     echo "# Cinematic RAW Studio (.CRAW) — vendored sources"
     echo

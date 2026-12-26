@@ -5,6 +5,8 @@
 #include <craw/Reader.h>
 #include <craw/Encoder.h>
 #include "Crc32c.h"
+#include "common/Json.h"
+#include "common/RawLite.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -155,7 +157,80 @@ public:
         return {false,false,.75*double(cursor_)/reader_.chunks().size(),{}};
     }
 };
+class LiteConverter final:public LiteSession {
+    Fd source_,target_;
+    craw::Reader reader_;
+    struct stat sourceStamp_;
+    unsigned threads_;
+    uint64_t pos_=0;
+    size_t cursor_=0,frame_=0;
+    uint32_t count_=0;
+    LiteInfo info_;
+    rawlite::Curve curve_{};
+    craw::FrameDesc desc_;
+    std::vector<uint8_t> index_,encoded_;
+    std::vector<uint16_t> raw_,back_;
+    void write(const void* p,size_t size){const auto* bytes=static_cast<const uint8_t*>(p);while(size){const auto n=pwrite(target_.get(),bytes,size,off_t(pos_));if(n<0&&errno==EINTR)continue;require(n>0,"Cannot write the converted take (check free space)");bytes+=n;size-=size_t(n);pos_+=uint64_t(n);}}
+    void copy(uint64_t offset,uint64_t bytes){std::array<uint8_t,65536> buffer{};while(bytes){const size_t n=size_t(std::min<uint64_t>(bytes,buffer.size()));readAt(source_.get(),offset,buffer.data(),n);write(buffer.data(),n);offset+=n;bytes-=n;}}
+    void chunk(const char* name,uint32_t flags,const std::vector<uint8_t>& payload){std::vector<uint8_t> h(name,name+4);put(h,flags,4);put(h,payload.size(),8);write(h.data(),h.size());write(payload.data(),payload.size());std::vector<uint8_t> crc;put(crc,craw::detail::crc32c(payload.data(),payload.size()),4);write(crc.data(),crc.size());}
+    // Copies everything up to the next frame; its chunk, or null at the end.
+    const craw::ChunkRef* nextFrame(){
+        while(cursor_<reader_.chunks().size()){
+            const auto&c=reader_.chunks()[cursor_++];if(tag(c,"INDX"))continue;
+            require(reader_.crcOk(c),"Source checksum failed");
+            index_.insert(index_.end(),c.fourcc.begin(),c.fourcc.end());put(index_,0,4);put(index_,pos_,8);put(index_,uint64_t(c.timestampNs),8);++count_;
+            if(tag(c,"FRAM"))return &c;
+            copy(c.offset,c.size+20);
+        }
+        return nullptr;
+    }
+public:
+    LiteConverter(int source,int target,unsigned threads):source_(source),target_(target),reader_(source_.get(),"RAW Lite source"),sourceStamp_(stamp(source_.get())),threads_(std::max(1u,threads)) {
+        const auto out=stamp(target_.get());require(!sameFile(sourceStamp_,out),"Cannot overwrite the original take");require(out.st_size==0,"Destination must be a new empty file");
+        const uint64_t prefix=checkHeader(source_.get(),reader_);
+        const auto meta=craw::json::Parser(reader_.metaJson()).parse();const auto& lite=meta["raw_lite"];
+        require(lite.isObject(),"This is not a RAW Lite take");
+        require(lite["version"].num()==1&&lite["video"].str()=="hevc"&&lite["layout"].str()=="quadrants"&&lite["curve"].str()=="sqrt","This RAW Lite take was made by a newer app; update Cinematic RAW Studio");
+        const double w=lite["width"].num(),h=lite["height"].num();
+        require(w>=2&&h>=2&&w<=16384&&h<=16384&&!(int(w)&1)&&!(int(h)&1),"RAW Lite take has a wrong picture size");
+        curve_.black=float(lite["black"].num());curve_.white=float(lite["white"].num());require(curve_.black>=0&&curve_.white>curve_.black&&curve_.white<65536,"RAW Lite take has wrong levels");
+        info_.width=int(w);info_.height=int(h);info_.frames=reader_.frameCount();
+        for(size_t i=0;i<info_.frames;++i){const auto r=reader_.frame(i);require(r.payloadSize>4&&std::memcmp(r.payload,"\0\0\0\1",4)==0,"A RAW Lite frame holds no video");info_.maxPacket=std::max(info_.maxPacket,size_t(r.payloadSize));}
+        const std::string cfa=meta["sensor"]["cfa"].str();const char* names[]={"RGGB","GRBG","GBRG","BGGR"};int id=-1;for(int i=0;i<4;++i)if(cfa==names[i])id=i;require(id>=0,"Unknown sensor colour pattern");
+        desc_.width=uint32_t(w);desc_.height=uint32_t(h);desc_.cfa=craw::Cfa(id);desc_.codec=5;desc_.frameCrc=true;
+        desc_.bitDepth=uint8_t(std::clamp(meta["sensor"]["bit_depth"].num(16),8.0,16.0));
+        raw_.resize(size_t(w)*size_t(h));copy(0,prefix);
+    }
+    LiteInfo info()const override{return info_;}
+    size_t packet(size_t i,uint8_t* out,size_t capacity)override{
+        require(i<info_.frames,"No such RAW Lite frame");const auto r=reader_.frame(i);require(r.payloadSize<=capacity,"RAW Lite frame is too large");
+        std::memcpy(out,r.payload,r.payloadSize);return size_t(r.payloadSize);
+    }
+    void picture(const uint16_t* luma,size_t stride)override{
+        require(frame_<info_.frames&&stride>=size_t(info_.width),"Unexpected RAW Lite picture");
+        const auto* c=nextFrame();require(c!=nullptr,"Take has fewer frames than expected");
+        const auto record=reader_.frame(frame_++);
+        auto curve=curve_;curve.top=float(craw::json::Parser(record.metaJson).parse()["raw_lite_top"].num(rawlite::kTop));
+        require(curve.top>=1&&curve.top<=rawlite::kTop,"RAW Lite frame has wrong levels");
+        rawlite::unpack(luma,stride,info_.width,info_.height,curve,raw_.data());
+        craw::encodeFrame(raw_.data(),desc_.width,desc_,encoded_,threads_);craw::decodeFrame(encoded_.data(),encoded_.size(),back_,threads_);require(raw_==back_,"Dense round trip mismatch");
+        const auto original=reader_.payload(*c);const auto prefix=size_t(reinterpret_cast<const char*>(record.payload)-original.data());
+        std::vector<uint8_t> payload(original.begin(),original.begin()+prefix);payload.insert(payload.end(),encoded_.begin(),encoded_.end());
+        uint8_t header[16];readAt(source_.get(),c->offset,header,16);chunk("FRAM",uint32_t(le(header+4,4)),payload);
+    }
+    Progress finish()override{
+        require(frame_==info_.frames,"Not all RAW Lite frames were converted");require(nextFrame()==nullptr,"Take has more frames than expected");
+        std::vector<uint8_t> payload;put(payload,count_,4);payload.insert(payload.end(),index_.begin(),index_.end());const auto offset=pos_;chunk("INDX",0,payload);
+        std::vector<uint8_t> trailer;put(trailer,offset,8);const char magic[8]={'C','R','A','W','E','N','D',0};trailer.insert(trailer.end(),magic,magic+8);write(trailer.data(),trailer.size());
+        require(fsync(target_.get())==0,"Cannot flush the converted take");require(sameStamp(sourceStamp_,stamp(source_.get())),"Original changed during conversion");
+        craw::Reader check(target_.get(),"converted CRAW");checkHeader(target_.get(),check);require(check.frameCount()==info_.frames,"Frame count changed during conversion");
+        for(const auto&c:check.chunks())require(check.crcOk(c),"Converted take failed its checksum");
+        Report r;r.frames=r.compactFrames=info_.frames;r.chunks=count_;r.sourceBytes=uint64_t(sourceStamp_.st_size);r.outputBytes=pos_;r.sourceCodec=kRawLiteCodec;
+        return {true,true,1,r};
+    }
+};
 } // namespace
+std::unique_ptr<LiteSession> convertLite(int source,int target,unsigned threads){return std::make_unique<LiteConverter>(source,target,threads);}
 std::unique_ptr<Session> convert(int source,int target,unsigned threads){return std::make_unique<Converter>(source,target,threads);}
 std::unique_ptr<Session> verify(int source,int target,unsigned threads){return std::make_unique<Verifier>(source,target,threads);}
 std::string json(const Progress&p){const auto&r=p.report;return "{\"done\":"+std::string(p.done?"true":"false")+",\"verifying\":"+(p.verifying?"true":"false")+",\"progress\":"+std::to_string(p.fraction)+",\"frames\":"+std::to_string(r.frames)+",\"compactFrames\":"+std::to_string(r.compactFrames)+",\"retainedFrames\":"+std::to_string(r.retainedFrames)+",\"chunks\":"+std::to_string(r.chunks)+",\"sourceBytes\":"+std::to_string(r.sourceBytes)+",\"outputBytes\":"+std::to_string(r.outputBytes)+",\"sourceCodec\":"+std::to_string(r.sourceCodec)+"}";}

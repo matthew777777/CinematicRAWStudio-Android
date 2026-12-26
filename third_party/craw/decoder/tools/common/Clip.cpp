@@ -10,6 +10,8 @@
 namespace craw::tools {
 namespace {
 
+constexpr char kRawLite[] = "this is a RAW Lite take; convert it with craw_lite first";
+
 // ---- little-endian TIFF/DNG builder ----------------------------------------
 
 enum TiffType : uint16_t { BYTE = 1, ASCII = 2, SHORT = 3, LONG = 4, RATIONAL = 5, UNDEFINED = 7, SRATIONAL = 10, DOUBLE = 12 };
@@ -372,11 +374,20 @@ void Clip::init() {
     }
     if (reader_.frameCount() > 0) {
         const auto rec = reader_.frame(0);
-        const auto fi = probeFrame(rec.payload, rec.payloadSize);
-        codedBitDepth_ = fi.bitDepth;
-        width_ = fi.width;
-        height_ = fi.height;
-        rgb_ = fi.cfa == Cfa::RGB;
+        // A converted take keeps "raw_lite" as a record of its origin, so the frame decides.
+        const auto& lite = meta["raw_lite"];
+        if (lite.isObject() && rec.payloadSize > 4 && std::memcmp(rec.payload, "\0\0\0\1", 4) == 0) {
+            rawLite_ = true;
+            codedBitDepth_ = static_cast<int>(sensor["bit_depth"].num(10));
+            width_ = static_cast<uint32_t>(std::clamp(lite["width"].num(0), 0.0, 65535.0));
+            height_ = static_cast<uint32_t>(std::clamp(lite["height"].num(0), 0.0, 65535.0));
+        } else {
+            const auto fi = probeFrame(rec.payload, rec.payloadSize);
+            codedBitDepth_ = fi.bitDepth;
+            width_ = fi.width;
+            height_ = fi.height;
+            rgb_ = fi.cfa == Cfa::RGB;
+        }
     }
     if (audio_.format != 0) {
         const uint16_t bits = audio_.format == 1 ? 16 : 24;
@@ -452,16 +463,23 @@ size_t Clip::readWav(uint64_t offset, uint8_t* dst, size_t len) const {
 RawFrame Clip::frameMeta(size_t i) const {
     const FrameRecord rec = reader_.frame(i);
     RawFrame out;
-    const FrameInfo fi = probeFrame(rec.payload, rec.payloadSize);
-    out.width = fi.width;
-    out.height = fi.height;
-    out.cfa = static_cast<int>(fi.cfa);
+    if (rawLite_) {
+        out.width = width_;
+        out.height = height_;
+        out.cfa = info_.cfa;
+    } else {
+        const FrameInfo fi = probeFrame(rec.payload, rec.payloadSize);
+        out.width = fi.width;
+        out.height = fi.height;
+        out.cfa = static_cast<int>(fi.cfa);
+    }
     out.timestampNs = rec.timestampNs;
     fillFrameMeta(json::parseOrEmpty(rec.metaJson), out);
     return out;
 }
 
 RawFrame Clip::frameRaw(size_t i, unsigned threads) const {
+    if (rawLite_) throw std::runtime_error(kRawLite);
     const FrameRecord rec = reader_.frame(i);
     RawFrame out;
     const FrameInfo fi = decodeFrame(rec.payload, rec.payloadSize, out.pixels, threads);
@@ -660,6 +678,7 @@ std::string Clip::gcsv(const std::string& orientation) const {
 uint64_t Clip::paddedDngSize(uint32_t padTo) const { return uint64_t{padTo} + dngPixelBytes(); }
 
 std::vector<uint8_t> Clip::frameDng(size_t i, uint32_t padTo, unsigned threads) const {
+    if (rawLite_) throw std::runtime_error(kRawLite);
     const FrameRecord rec = reader_.frame(i);
     std::vector<uint16_t> pixels;
     const FrameInfo fi = decodeFrame(rec.payload, rec.payloadSize, pixels, threads);

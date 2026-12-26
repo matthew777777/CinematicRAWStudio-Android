@@ -25,6 +25,7 @@ object ProjectMedia {
         return CrawClip.open(context, uri)?.use { clip ->
             val i = clip.info
             require(i.frames > 0) { "This capture has no readable frames" }
+            require(!i.isRawLite) { "This is a RAW Lite capture. Convert it to CRAW Dense in Library first" }
             // Still bursts record no frame rate (fps 0); the timeline only
             // needs a positive rate, so fall back to 30 like CompactConverter.
             val fps = if (i.fps > 0) i.fps else 30.0

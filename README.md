@@ -77,6 +77,7 @@ Video follows the mixed audio's output clock. Preview uses a labelled half-size 
 | ↳ JPEG XL | RawLens's settings: SDR or HDR PQ (BT.2100), 8, 10, 12 or 16 bit, 16-bit or 32-bit float, quality 4–100 (100 is lossless for integer formats), effort 1–9, decoding speed 0–4, sRGB or Display P3. |
 | ↳ TIFF | Uncompressed 16-bit sRGB. |
 | Original CinemaDNG + WAV | Original recorded RAW frames, capture metadata/calibration and source audio. Creative grades and timeline trims are not baked into this conversion. |
+| RAW Lite captures | Experimental RawLens recordings (`..._LITE.craw`) made by the phone's video chip. Opening one offers to convert it to CRAW Dense, once, with the phone's video decoder; after that it can be edited and exported like any capture. The small original is kept. |
 | CRAW Dense | A lossless conversion of the source capture to codec 5 in its original directory. It preserves source samples, metadata, audio and motion data, verifies the new file completely, and only then offers to keep or delete the original. No original is removed automatically. See [the conversion workflow](docs/compact-conversion.md). |
 
 The current Android MP4 export is SDR. HDR, ProRes, APV and DNx export are not part of this version.

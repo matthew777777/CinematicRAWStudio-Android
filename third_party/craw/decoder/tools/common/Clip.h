@@ -98,6 +98,9 @@ public:
     uint64_t paddedDngSize(uint32_t padTo) const;
     std::pair<uint32_t, uint32_t> frameSize() const { return {width_, height_}; }  // coded frame size
     bool isRgb() const { return rgb_; }
+    // RAW Lite (SPEC 2.3): HEVC pictures in place of CRAW frames. Metadata and sound
+    // can be read, frames cannot: craw_lite turns the take into a normal one.
+    bool isRawLite() const { return rawLite_; }
     // DNG samples bit-packed (MSB first) at the sensor bit depth instead of
     // 16 bits each: 10-bit takes become 37.5 % smaller, still lossless.
     // Used by the mounts, where every byte crosses the filesystem bridge.
@@ -138,6 +141,7 @@ private:
     json::Value noiseModel_, noiseProfile_;  // META sensor.noise_model / noise_profile (SPEC 2.1)
     std::vector<std::array<uint32_t, 2>> hotPixels_;  // META sensor.hot_pixels (SPEC 2.2)
     uint32_t width_ = 0, height_ = 0;
+    bool rawLite_ = false;
     bool rgb_ = false;  // frames carry RGB cells (SPEC 3.8)
     unsigned packBits_ = 16;  // DNG BitsPerSample
 };

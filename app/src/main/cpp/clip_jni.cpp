@@ -2,6 +2,7 @@
 //
 // CRAW source decoding, capture calibration, audio and original CinemaDNG.
 // All development and editing is performed by the RapidRAW engine.
+#include "craw_compact.h"
 #include <jni.h>
 #include <android/bitmap.h>
 #include <android/hardware_buffer.h>
@@ -238,6 +239,7 @@ Java_com_matthew_crs_CrawClip_nativeInfo(JNIEnv* env, jclass, jlong h) {
             bitDepth = fi.bitDepth;
         } catch (...) {
         }
+        if (c.isRawLite()) codec = crs::compact::kRawLiteCodec;
     }
     char buf[1024];
     std::snprintf(buf, sizeof buf,
