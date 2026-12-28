@@ -16,7 +16,9 @@ import java.util.concurrent.locks.ReentrantLock
  * small ring of slots while the render thread grades the current frame.
  * [upload] itself stays on the caller's thread and reuses a ready slot. */
 class RapidFrameSource private constructor(private val clip: CrawClip,private val span: Int,
-    private val slots: List<Slot>, private val frameWidth: Int, private val frameHeight: Int,private val ownsClip: Boolean): Closeable {
+    private val slots: List<Slot>, private val frameWidth: Int, private val frameHeight: Int,private val ownsClip: Boolean,
+    /** Merges every frame with its neighbours; closed with this source. */
+    private val denoise: com.matthew.crs.TemporalDenoise?=null): Closeable {
     class Slot(val buffer: HardwareBuffer) {
         val lock = ReentrantLock()
         @Volatile var frameIndex = -1
@@ -41,7 +43,7 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
             slot.neutral=clip.decodeRgb(index,slot.buffer,threads) ?: error("Cannot decode recorded RGB frame ${index+1}")
             slot.params=null
         } else {
-            val frame=clip.decodeToBlob(index,slot.buffer,span,threads) ?: error("Cannot decode frame ${index+1}")
+            val frame=clip.decodeToBlob(index,slot.buffer,span,threads,denoise) ?: error("Cannot decode frame ${index+1}")
             require(frame.width==width && frame.height==height) { "Decoded Bayer dimensions differ from the source" }
             slot.params=frame; slot.neutral=null
         }
@@ -137,14 +139,19 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
             closedFlag=true
             while(activeDecodes>0) runCatching { (this as java.lang.Object).wait() }
         }
-        slots.forEach { it.buffer.close() }; if(ownsClip) clip.close()
+        slots.forEach { it.buffer.close() }; denoise?.close(); if(ownsClip) clip.close()
     }
     companion object {
-        fun open(context: Context,uri: Uri,proxy: Boolean=true): RapidFrameSource {
+        /** [denoise] works on full-size Bayer frames; proxies, binned RGB and single frames are shown as recorded. */
+        fun open(context: Context,uri: Uri,proxy: Boolean=true,denoise: com.matthew.crs.DenoiseMode=com.matthew.crs.DenoiseMode.OFF): RapidFrameSource {
             val clip=CrawClip.open(context,uri) ?: error("Cannot open source: $uri")
-            return fromClip(clip,proxy,true)
+            val merge=try {
+                if(denoise==com.matthew.crs.DenoiseMode.OFF || proxy || clip.info.rgb || clip.info.isRawLite || clip.info.frames<2) null
+                else com.matthew.crs.TemporalDenoise(context,denoise)
+            } catch(failure: Throwable) { clip.close(); throw failure }
+            return try { fromClip(clip,proxy,true,merge) } catch(failure: Throwable) { merge?.close(); throw failure }
         }
-        internal fun fromClip(clip: CrawClip,proxy: Boolean,ownsClip: Boolean): RapidFrameSource {
+        internal fun fromClip(clip: CrawClip,proxy: Boolean,ownsClip: Boolean,denoise: com.matthew.crs.TemporalDenoise?=null): RapidFrameSource {
             val slots=mutableListOf<Slot>()
             try {
                 require(!clip.info.isRawLite) { "This is a RAW Lite capture. Convert it to CRAW Dense in Library first" }
@@ -172,7 +179,7 @@ class RapidFrameSource private constructor(private val clip: CrawClip,private va
                         HardwareBuffer.USAGE_CPU_READ_OFTEN or HardwareBuffer.USAGE_CPU_WRITE_OFTEN)
                     slots+=Slot(buffer)
                 }
-                return RapidFrameSource(clip,span,slots,width,height,ownsClip)
+                return RapidFrameSource(clip,span,slots,width,height,ownsClip,denoise)
             } catch(failure: Throwable) { slots.forEach { it.buffer.close() }; if(ownsClip) clip.close(); throw failure }
         }
     }

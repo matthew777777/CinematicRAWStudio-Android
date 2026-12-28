@@ -108,7 +108,8 @@ object ProjectMedia {
 /** One RapidRAW Vulkan engine for scheduled playback and full-resolution exports. */
 class ProjectFrameRenderer(private val context: Context, private val proxy: Boolean = false,
     /** Longest edge a photo is developed at; 0 = its own. */
-    private val photoEdge: Int = if (proxy) PHOTO_PREVIEW_EDGE else 0) : AutoCloseable {
+    private val photoEdge: Int = if (proxy) PHOTO_PREVIEW_EDGE else 0,
+    private val denoise: com.matthew.crs.DenoiseMode = com.matthew.crs.DenoiseMode.OFF) : AutoCloseable {
     companion object {
         const val PHOTO_PREVIEW_EDGE = 1600
         /** [graded] as its [geometry] frames it, at the same scale; [graded] itself when unframed, else it is recycled. */
@@ -252,7 +253,7 @@ class ProjectFrameRenderer(private val context: Context, private val proxy: Bool
         if (sample.asset.kind == AssetKind.VIDEO) { prepareEncodedVideo(sample); return }
         if (assetId != sample.asset.id) {
             closeSource()
-            val opened = com.matthew.crs.rapidraw.RapidFrameSource.open(context, Uri.parse(sample.asset.uri), proxy)
+            val opened = com.matthew.crs.rapidraw.RapidFrameSource.open(context, Uri.parse(sample.asset.uri), proxy, denoise)
             source = opened
             val created = com.matthew.crs.rapidraw.RapidComputeSession(opened.width, opened.height)
             compute = created

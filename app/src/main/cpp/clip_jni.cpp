@@ -4,6 +4,7 @@
 // All development and editing is performed by the RapidRAW engine.
 #include "craw_compact.h"
 #include <jni.h>
+#include <android/asset_manager_jni.h>
 #include <android/bitmap.h>
 #include <android/hardware_buffer.h>
 #include <android/hardware_buffer_jni.h>
@@ -14,6 +15,7 @@
 #include "common/Clip.h"
 #include "craw/Decoder.h"
 #include "p010_output.h"
+#include "temporal_merge.h"
 
 #include <algorithm>
 #include <cmath>
@@ -75,6 +77,20 @@ Java_com_matthew_crs_CrawClip_nativeLoadHighlights(JNIEnv* env, jclass, jbyteArr
     loadedNetwork = net;
     return net != nullptr;
 }
+
+// Temporal noise reduction for one export; throws RuntimeException when this phone's GPU cannot do it.
+JNIEXPORT jlong JNICALL
+Java_com_matthew_crs_TemporalDenoise_nativeOpen(JNIEnv* env, jclass, jobject assets, jstring cache, jboolean highQuality) {
+    try {
+        return reinterpret_cast<jlong>(new crs::TemporalMerge(AAssetManager_fromJava(env, assets), jstr(env, cache), highQuality));
+    } catch (const std::exception& e) {
+        env->ThrowNew(env->FindClass("java/lang/RuntimeException"), e.what());
+        return 0;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_matthew_crs_TemporalDenoise_nativeClose(JNIEnv*, jclass, jlong h) { delete reinterpret_cast<crs::TemporalMerge*>(h); }
 
 JNIEXPORT jlong JNICALL
 Java_com_matthew_crs_CrawClip_nativeOpen(JNIEnv* env, jclass, jstring path) {
@@ -181,10 +197,12 @@ Java_com_matthew_crs_CrawClip_nativePreview(JNIEnv* env, jclass, jlong h) {
 // frame parameters the GPU grade needs:
 //   [width, height, cfa, black0..3 (2x2 row-major), white, neutral R, G, B,
 //    shadeCols, shadeRows, gains (R, Gr, Gb, B per point)...]
-// Null for RGB (binned) frames or on error.
+// Null for RGB (binned) frames or on error. `denoise`: a TemporalMerge that
+// merges the frame with its neighbours first (full size only), or 0; when it
+// fails, RuntimeException says why.
 JNIEXPORT jfloatArray JNICALL
 Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, jint index, jobject blob, jint spanParam,
-                                                 jint threadCount) {
+                                                 jint threadCount, jlong denoise) {
     auto* p = from(h);
     if (!p || p->clip.isRgb() || index < 0 || static_cast<size_t>(index) >= p->clip.frameCount()) return nullptr;
     AHardwareBuffer* hb = AHardwareBuffer_fromHardwareBuffer(env, blob);
@@ -192,6 +210,17 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
     try {
         const unsigned threads = threadCount > 0 ? static_cast<unsigned>(threadCount) : std::max(1u, std::thread::hardware_concurrency());
         const auto c0 = std::chrono::steady_clock::now();
+        craw::tools::RawFrame raw;
+        thread_local std::vector<uint16_t> buf;
+        if (denoise) {
+            try {
+                raw = reinterpret_cast<crs::TemporalMerge*>(denoise)->frame(p->clip, static_cast<size_t>(index), threads);
+            } catch (const std::exception& e) {
+                __android_log_print(ANDROID_LOG_ERROR, "CrawClip", "temporal noise reduction, frame %d: %s", index, e.what());
+                env->ThrowNew(env->FindClass("java/lang/RuntimeException"), e.what());
+                return nullptr;
+            }
+        } else {
         // Read the compressed frame ahead in one request instead of a page
         // fault per 4 KB (content-provider files are served through FUSE).
         const auto rec = p->clip.reader().frame(static_cast<size_t>(index));
@@ -204,11 +233,11 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
         // buffer can be reused between frames on this thread: frameRaw's
         // fresh 16 MB vector per frame is mmap'd and faulted in every time.
         // decodeFrame verifies the frame CRC exactly as frameRaw does.
-        auto raw = p->clip.frameMeta(static_cast<size_t>(index));
-        thread_local std::vector<uint16_t> buf;
+        raw = p->clip.frameMeta(static_cast<size_t>(index));
         craw::decodeFrame(rec.payload, rec.payloadSize, buf, threads);
         raw.pixels.swap(buf);
         crs::fixHotPixels(raw.pixels, raw.width, raw.height, false, raw.hotPixels);
+        }
         const auto decodedAt = std::chrono::steady_clock::now();
         const auto c1 = std::chrono::steady_clock::now();
         // span 4 = half size, 8 = quarter size; the blob only needs the
@@ -226,7 +255,7 @@ Java_com_matthew_crs_CrawClip_nativeDecodeToBlob(JNIEnv* env, jclass, jlong h, j
         if (span) crs::prepareBinned(raw, net.get(), static_cast<uint16_t*>(dst), threads, span, &p->guides, index);
         else crs::prepareFull(raw, net.get(), static_cast<uint16_t*>(dst), threads);
         AHardwareBuffer_unlock(hb, nullptr);
-        raw.pixels.swap(buf);  // keep the buffer (and its capacity) for reuse
+        if (!denoise) raw.pixels.swap(buf);  // keep the buffer (and its capacity) for reuse
         const auto copiedAt = std::chrono::steady_clock::now();
         static int logged = 0;
         if (logged++ % 15 == 0)

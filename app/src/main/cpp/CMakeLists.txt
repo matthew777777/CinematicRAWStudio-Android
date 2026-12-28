@@ -6,6 +6,10 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/rapidraw_host.cmake)
 set(CRAW ${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/craw)
 add_library(crs SHARED
     clip_jni.cpp
+    temporal_merge.cpp
+    hdrplus/hdrplus_host.cpp
+    hdrplus/hdrplus_run.cpp
+    common/vulkan_pipeline_cache.cpp
     video_yuv_jni.cpp
     highlight/highlight_net.cpp
     cineform/cineform.cpp

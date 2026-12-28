@@ -47,7 +47,9 @@ object EncoderLimits {
 }
 
 data class ExportSettings(val codec: ExportVideoCodec = ExportVideoCodec.AVC,
-    val height: Int = 0, val bitrateMbps: Int = 24, val audio: Boolean = true, val output: ExportOutput = ExportOutput.MP4) {
+    val height: Int = 0, val bitrateMbps: Int = 24, val audio: Boolean = true, val output: ExportOutput = ExportOutput.MP4,
+    /** Temporal noise reduction of Bayer CRAW takes. */
+    val denoise: com.matthew.crs.DenoiseMode = com.matthew.crs.DenoiseMode.OFF) {
     /** The requested size (project or chosen height, project aspect) before encoder limits. */
     fun requested(project: SequenceProject): Pair<Int, Int> {
         val h = if (height == 0) project.height else height
@@ -148,7 +150,7 @@ object SequenceExporter {
             coroutineScope {
                 val drained = async(Dispatchers.IO) { mux.drain(true) }
                 try {
-                    ProjectFrameRenderer(context).use { renderer ->
+                    ProjectFrameRenderer(context, denoise = settings.denoise).use { renderer ->
                         var lastProgress = android.os.SystemClock.elapsedRealtime()
                         for (frame in 0 until project.frameCount) {
                             currentCoroutineContext().ensureActive()
@@ -162,7 +164,10 @@ object SequenceExporter {
                             val capacity = codec.getInputBuffer(slot)?.capacity() ?: error("Main10 encoder has no input buffer")
                             val image = codec.getInputImage(slot) ?: error("Main10 encoder did not expose writable P010 images")
                             try {
-                                com.matthew.crs.PipelineTiming.measure("export.render_p010") { renderer.renderP010(project, frame, image, settings.codec.hlg) }
+                                com.matthew.crs.PipelineTiming.measure("export.render_p010") {
+                                    // The next frame merges while this one is graded.
+                                    if (settings.denoise != com.matthew.crs.DenoiseMode.OFF) renderer.prefetch(project, frame + 1)
+                                    renderer.renderP010(project, frame, image, settings.codec.hlg) }
                                 com.matthew.crs.PipelineTiming.measure("codec.p010_submit") { codec.queueInputBuffer(slot, 0, capacity, project.rate.time(frame), 0) }
                             } finally { runCatching { image.close() } }
                             lastProgress = android.os.SystemClock.elapsedRealtime()
@@ -201,7 +206,7 @@ object SequenceExporter {
                 }
                 val drained = async(Dispatchers.IO) { mux.drain(true) }
                 try {
-                    ProjectFrameRenderer(context).use { renderer ->
+                    ProjectFrameRenderer(context, denoise = settings.denoise).use { renderer ->
                         for (frame in 0 until project.frameCount) {
                             currentCoroutineContext().ensureActive()
                             // still8 returns the graded frame directly (framing

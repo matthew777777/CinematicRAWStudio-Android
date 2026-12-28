@@ -1,0 +1,82 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Fast merge by measured noise (RawLens, not Burst Photo): replaces hp_blur + hp_accum when the noise is known.
+// The difference companion - reference is split into a soft part (blur over 6x6 quads) and the fine rest (hp_fine).
+// Each part has a power that noise alone predicts; a part joins the sum only while its power stays near that.
+// hp_output -DFUSE divides by the weight that really joined, so a rejected frame costs no extra noise.
+// The soft part has no detail finer than two quads, so it lives on a grid of half the size, and is
+// made from the 2x2 means hp_join leaves on the way.
+// -DREF: the reference's level for the noise model, blurred the same way.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform highp image2D blurred;
+#ifdef REF
+layout(set = 0, binding = 0) uniform highp usampler2D src;
+#else
+layout(set = 0, binding = 0) uniform highp sampler2D src;       // means of 2x2 quads of the aligned companion - reference (hp_join -DCHANGE)
+layout(set = 0, binding = 5) uniform highp sampler2D power;     // ... and their mean power
+layout(set = 0, binding = 2) uniform highp sampler2D level;     // hp_soft -DREF
+layout(set = 0, binding = 3, rgba16f) uniform highp image2D sum;
+layout(set = 0, binding = 4, rgba16f) uniform highp image2D weights;  // joined soft, joined fine, this frame's fine
+#endif
+layout(push_constant) uniform P {
+    ivec2 cells;
+    float scale;
+    int first;
+    float slope, offset;  // noise variance of a raw sample = slope * (code - black) + offset
+    float black;
+    float gain;           // of the companion, to the reference's exposure
+} p;
+
+// Power over noise where a part starts to fade out / is gone (soft, fine). PARITY.md has the sweep.
+const vec2 FULL = vec2(2.0, 1.3), GONE = vec2(4.0, 3.0);
+const float W[3] = float[3](0.25, 0.5, 0.25);  // over pairs of quads
+const float K = 0.03515625;  // power that white noise keeps after the blur
+
+void main() {
+    ivec2 h = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(2 * h, p.cells))) return;
+    vec4 m = vec4(0.0);
+    float e = 0.0, n = 0.0;
+    // Pairs of quads carry the same weight, so 3x3 blocks of 2x2 quads give the same sums as 6x6 quads.
+    [[unroll]] for (int i = 0; i < 9; ++i) {
+        ivec2 b = h - 1 + ivec2(i % 3, i / 3);
+        if (any(lessThan(b, ivec2(0))) || any(greaterThanEqual(2 * b, p.cells))) continue;
+        // Blocks half outside the frame count for what is inside.
+        vec2 part = vec2(min(p.cells - 2 * b, ivec2(2))) * 0.5;
+        float w = W[i % 3] * W[i / 3] * part.x * part.y;
+#ifdef REF
+        vec4 t = vec4(0.0);
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            ivec2 q = 2 * b + ivec2(k & 1, k >> 1);
+            if (all(lessThan(q, p.cells))) t += vec4(texelFetch(src, q, 0));
+        }
+        m += w * t / (4.0 * part.x * part.y);
+#else
+        m += w * texelFetch(src, b, 0);
+        e += w * texelFetch(power, b, 0).x;
+#endif
+        n += w;
+    }
+    m /= n;
+#ifdef REF
+    imageStore(blurred, h, max(m / p.scale - p.black, vec4(0.0)));
+#else
+    e /= n;
+    vec4 signal = texelFetch(level, h, 0);
+    vec4 var2 = max((1.0 + p.gain) * p.slope * signal + (1.0 + p.gain * p.gain) * p.offset, vec4(1e-6));
+    // Both read 1 for noise alone.
+    float low = dot(m * m / var2, vec4(0.25 / K));
+    float high = max(e - dot(m, m), 0.0) / (dot(var2, vec4(1.0)) * (1.0 - K));
+    vec2 w = 1.0 - smoothstep(FULL, GONE, vec2(low, high));
+    // A brightened (shorter) companion counts by its own noise against the reference's.
+    if (p.gain > 1.0) {
+        float r = dot(p.slope * signal + p.offset, vec4(1.0));
+        w *= min(r / max(dot(p.gain * (p.slope * signal + p.gain * p.offset), vec4(1.0)), 1e-12), 1.0);
+    }
+    imageStore(blurred, h, m);
+    bool more = p.first == 0;
+    imageStore(sum, h, w.x * m + (more ? imageLoad(sum, h) : vec4(0.0)));
+    imageStore(weights, h, vec4(w + (more ? imageLoad(weights, h).xy : vec2(0.0)), w.y, 0.0));
+#endif
+}

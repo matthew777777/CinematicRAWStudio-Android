@@ -74,6 +74,7 @@ Video follows the mixed audio's output clock. Preview uses a labelled half-size 
 | Export | What it contains |
 |---|---|
 | MP4 video | The edited grade and timeline, with optional mixed AAC audio. Hardware-supported H.264 or HEVC; HEVC Main10 is available where the device supports it, plain (Rec.709) or as **HDR HLG** (BT.2100: BT.2020 primaries, 1000 cd/m² peak, SDR white at 203 cd/m²), which keeps RAW highlights above white and still plays on SDR screens. AgX and ACES looks are tone mapped for SDR, so with them HLG files stay at SDR brightness. |
+| ↳ Temporal noise reduction | Off, Fast or High quality. For Bayer CRAW takes: RawLens's HDR+ merges each frame with its neighbours (8 in all) on the sensor data, before highlight recovery and developing. The noise is measured from the footage. It makes exports slower, and the preview does not show it. |
 | Photo or still frame | The graded, framed picture at full resolution with its capture information (EXIF in JPEG and JPEG XL). For a frame of a capture: editor menu → Save Frame, which can also save the original RAW frame as DNG. |
 | ↳ JPEG | RawLens's settings: quality 1–100, 4:2:2, 4:4:4 or 4:2:0 chroma, sRGB or Display P3, and Ultra HDR with a color gain map. |
 | ↳ JPEG XL | RawLens's settings: SDR or HDR PQ (BT.2100), 8, 10, 12 or 16 bit, 16-bit or 32-bit float, quality 4–100 (100 is lossless for integer formats), effort 1–9, decoding speed 0–4, sRGB or Display P3. |
@@ -200,7 +201,8 @@ The format definition and cross-platform tools are maintained in the [Cinematic 
 | CRAW encoder/decoder and Clip helper | Source decoding, metadata, audio and original DNG | Apache-2.0 |
 | libjpeg-turbo | JPEG export; based in part on the work of the Independent JPEG Group | IJG, BSD-3-Clause, zlib |
 | libjxl (Highway, Brotli, skcms) | JPEG XL export | BSD-3-Clause, MIT |
-| RawLens | Highlight recovery network, parallel JPEG encoder, Ultra HDR container | GPL-3.0-or-later |
+| RawLens | Highlight recovery network, HDR+ merge, parallel JPEG encoder, Ultra HDR container | GPL-3.0-or-later |
+| Burst Photo (hdr-plus-swift), through RawLens | The HDR+ merge that RawLens ported to Vulkan | GPL-3.0 |
 | GoPro CineForm SDK | Code tables of the CineForm video decoder | Apache-2.0 (or MIT) |
 | OpenColorIO ACES 2.0 | Retained output-transform reference | BSD-3-Clause |
 | Google Filament AgX | Retained output transform | Apache-2.0 |

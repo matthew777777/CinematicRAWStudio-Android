@@ -30,7 +30,8 @@ object ExportQueue {
                 val o = array.getJSONObject(i); val s = o.getJSONObject("settings")
                 val old = o.getString("status")
                 jobs += ExportJob(id = o.getString("id"), project = ProjectStore.decode(o.getJSONObject("project").toString()),
-                    settings = ExportSettings(ExportVideoCodec.valueOf(s.getString("codec")), s.getInt("height"), s.getInt("bitrate"), s.getBoolean("audio"), ExportOutput.valueOf(s.optString("output", "MP4"))),
+                    settings = ExportSettings(ExportVideoCodec.valueOf(s.getString("codec")), s.getInt("height"), s.getInt("bitrate"), s.getBoolean("audio"), ExportOutput.valueOf(s.optString("output", "MP4")),
+                        runCatching { com.matthew.crs.DenoiseMode.valueOf(s.optString("denoise", "OFF")) }.getOrDefault(com.matthew.crs.DenoiseMode.OFF)),
                     destination = o.getString("destination"), status = if (old == "Exporting") "Interrupted" else old,
                     message = if (old == "Exporting") "Export was interrupted. Retry to render the saved snapshot." else o.optString("message"),
                     progress = o.optDouble("progress", 0.0).toFloat(), compact = o.optJSONObject("compact")?.let(CompactResult::decode),
@@ -42,7 +43,7 @@ object ExportQueue {
         val array = JSONArray(jobs.map { j -> JSONObject().apply {
             put("id", j.id); put("project", JSONObject(ProjectStore.encode(j.project)))
             put("settings", JSONObject().put("codec", j.settings.codec.name).put("height", j.settings.height)
-                .put("bitrate", j.settings.bitrateMbps).put("audio", j.settings.audio).put("output", j.settings.output.name))
+                .put("bitrate", j.settings.bitrateMbps).put("audio", j.settings.audio).put("output", j.settings.output.name).put("denoise", j.settings.denoise.name))
             put("destination", j.destination); put("status", j.status); put("progress", j.progress.toDouble()); put("message", j.message)
             put("compact", j.compact?.encode() ?: JSONObject.NULL); put("sourceDecision", j.sourceDecision); put("partialUri", j.partialUri ?: JSONObject.NULL)
         } })
@@ -166,7 +167,7 @@ class ExportService : Service() {
                 ExportQueue.activeTask = task
                 try { val compactResult = task.await()
                     com.matthew.crs.Log.i("CRSExport", "completed in ${(android.os.SystemClock.elapsedRealtime() - started) / 1000} s")
-                    if (job.settings.output == ExportOutput.MP4) ExportSpeed.record(this@ExportService, job.project, (android.os.SystemClock.elapsedRealtime() - started) / 1000.0)
+                    if (job.settings.output == ExportOutput.MP4) ExportSpeed.record(this@ExportService, job.project, job.settings.denoise, (android.os.SystemClock.elapsedRealtime() - started) / 1000.0)
                     ExportQueue.update(this@ExportService, job.id) { it.copy(status = "Completed", progress = 1f, compact = compactResult, partialUri = null,
                         message = when(job.settings.output) {ExportOutput.ORIGINAL_CINEMA_DNG -> "Original CinemaDNG sequence saved"; ExportOutput.CRAW_COMPACT -> if(compactResult?.sourceCodec==com.matthew.crs.RAW_LITE_CODEC) "Converted; RAW Lite original kept" else "Dense copy verified; original kept"; else -> "Saved MP4"}) } }
                 catch (cancelled: CancellationException) {

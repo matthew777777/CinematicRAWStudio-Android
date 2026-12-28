@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.matthew.crs.project
 
+import com.matthew.crs.DenoiseMode
 import com.matthew.crs.StudioSlider
 import android.content.Context
 import android.content.Intent
@@ -36,7 +37,8 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
     val prefs = remember { context.getSharedPreferences("export", 0) }
     var settings by remember { mutableStateOf(ExportSettings(
         codec = runCatching { ExportVideoCodec.valueOf(prefs.getString("codec", "AVC")!!) }.getOrDefault(ExportVideoCodec.AVC),
-        height = prefs.getInt("height", 0), bitrateMbps = prefs.getInt("bitrate", 24), audio = prefs.getBoolean("audio", true))) }
+        height = prefs.getInt("height", 0), bitrateMbps = prefs.getInt("bitrate", 24), audio = prefs.getBoolean("audio", true),
+        denoise = runCatching { DenoiseMode.valueOf(prefs.getString("denoise", "OFF")!!) }.getOrDefault(DenoiseMode.OFF))) }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { ExportQueue.load(context) }
         try { if (prepare != null) project = withContext(Dispatchers.IO) { prepare() }.validated() }
@@ -52,7 +54,7 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                 runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 ExportQueue.enqueue(context, snapshot, settings, uri.toString())
                 prefs.edit().putString("codec", settings.codec.name).putInt("height", settings.height)
-                    .putInt("bitrate", settings.bitrateMbps).putBoolean("audio", settings.audio).apply()
+                    .putInt("bitrate", settings.bitrateMbps).putBoolean("audio", settings.audio).putString("denoise", settings.denoise.name).apply()
                 queued = true
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { com.matthew.crs.Log.w("ExportPanel", "Failed", error); failure = error.message ?: "Cannot queue export" }
@@ -83,10 +85,10 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                 Text("${p.name} · ${p.frameCount} frames · ${"%.3f".format(p.rate.fps).trimEnd('0').trimEnd('.')} fps",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("PRESET", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
-                val chosen = ExportPreset.entries.firstOrNull { it.settings.copy(audio = settings.audio) == settings }
+                val chosen = ExportPreset.entries.firstOrNull { it.settings.copy(audio = settings.audio, denoise = settings.denoise) == settings }
                 ExportPreset.entries.forEach { preset ->
                     val selected = chosen == preset && !custom
-                    Surface(onClick = { settings = preset.settings.copy(audio = settings.audio); custom = false }, shape = MaterialTheme.shapes.small,
+                    Surface(onClick = { settings = preset.settings.copy(audio = settings.audio, denoise = settings.denoise); custom = false }, shape = MaterialTheme.shapes.small,
                         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -121,6 +123,17 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Include Mixed Audio", Modifier.weight(1f)); Switch(settings.audio, { settings = settings.copy(audio = it) })
                 }
+                if (p.assets.any { it.kind == AssetKind.CRAW }) {
+                    Text("Temporal Noise Reduction", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DenoiseMode.entries.forEach { mode ->
+                            FilterChip(selected = settings.denoise == mode, onClick = { settings = settings.copy(denoise = mode) }, label = { Text(mode.label) })
+                        }
+                    }
+                    if (settings.denoise != DenoiseMode.OFF) Text("Merges each frame with its neighbours before developing, which makes the export slower. " +
+                        "The preview does not show it. Works on Bayer CRAW takes; other clips export as they are.",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 val result = remember(p, settings) { runCatching { settings.output(p) } }
                 val out = result.getOrNull()
                 val encoder by produceState<String?>(null, p, settings) { value = withContext(Dispatchers.IO) { settings.encoder(p) } }
@@ -129,7 +142,7 @@ fun ExportPanel(prepare: (suspend () -> SequenceProject)? = null, beforeStart: s
                         Text("${out.width} × ${out.height} · ${settings.codec.label} · ${settings.codec.colour} ${if (settings.codec.tenBit) "10-bit" else "8-bit"}", fontSize = 13.sp)
                         if (settings.codec.hlg) Text("HLG keeps highlights above white for HDR screens and still plays correctly on SDR ones. Grades using the AgX or ACES looks are tone mapped for SDR, so they export at SDR brightness.",
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("About %s".format(sizeText(settings.bitrateMbps * p.durationUs / 8_000_000.0)) + " · " + ExportSpeed.estimate(context, p), fontSize = 12.sp,
+                        Text("About %s".format(sizeText(settings.bitrateMbps * p.durationUs / 8_000_000.0)) + " · " + ExportSpeed.estimate(context, p, settings.denoise), fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         settings.requested(p).let { (rw, rh) ->
                             if (rw != out.width || rh != out.height)
@@ -171,13 +184,15 @@ object ExportSpeed {
     private const val PREFS = "export_speed"
     fun sourcePixels(project: SequenceProject): Long =
         project.clips.filter { project.track(it.trackId).kind == TrackKind.VIDEO }.maxOfOrNull { c -> project.asset(c.assetId).let { it.width.toLong() * it.height } } ?: 0L
-    fun record(context: Context, project: SequenceProject, seconds: Double) {
+    /** Speed is kept per noise reduction mode. */
+    private fun key(denoise: DenoiseMode) = "pixelsPerSecond" + if (denoise == DenoiseMode.OFF) "" else ".${denoise.name}"
+    fun record(context: Context, project: SequenceProject, denoise: DenoiseMode, seconds: Double) {
         val px = sourcePixels(project) * project.frameCount
-        if (px > 0 && seconds > 1) context.getSharedPreferences(PREFS, 0).edit().putFloat("pixelsPerSecond", (px / seconds).toFloat()).apply()
+        if (px > 0 && seconds > 1) context.getSharedPreferences(PREFS, 0).edit().putFloat(key(denoise), (px / seconds).toFloat()).apply()
     }
-    fun estimate(context: Context, project: SequenceProject): String {
-        val pps = context.getSharedPreferences(PREFS, 0).getFloat("pixelsPerSecond", 0f)
-        if (pps <= 0f) return "time measured on the first export"
+    fun estimate(context: Context, project: SequenceProject, denoise: DenoiseMode): String {
+        val pps = context.getSharedPreferences(PREFS, 0).getFloat(key(denoise), 0f)
+        if (pps <= 0f) return if (denoise == DenoiseMode.OFF) "time measured on the first export" else "time with noise reduction measured on the first export"
         val seconds = sourcePixels(project) * project.frameCount / pps
         return if (seconds < 90) "about %.0f s".format(seconds) else "about %.0f min".format(seconds / 60)
     }
